@@ -1198,6 +1198,104 @@ test("the sidebar's volume command sets the playing element's volume and unmutes
   assert.equal(video.muted, true, "0 never unmutes");
 });
 
+const latestNowPlaying = (env) => env.messages.filter((m) => m.kind === "nowPlaying").at(-1)?.data ?? null;
+
+const fireOnPage = (env, video, type) => {
+  env.dispatchAlong([env.sandbox, env.document, video], mediaEvent(type, video));
+  env.flushTimers();
+};
+
+const fireOnDetached = (env, video, ...types) => {
+  for (const type of types) env.dispatchAlong([video], mediaEvent(type, video));
+  env.flushTimers();
+};
+
+const removeFromPage = (env, video, { leftOnPage = [] } = {}) => {
+  video._connected = false;
+  env.setPageMedia(leftOnPage);
+};
+
+const unloadSource = (video) => {
+  video._paused = true;
+  video.currentTime = 0;
+  video.duration = NaN;
+  video.readyState = 0;
+};
+
+test("a playing video the page removes leaves the player", () => {
+  const env = loadPageScript({ overrides: { MediaStream: class MediaStream {} } });
+  const video = playingVideo(env);
+  assert.equal(latestNowPlaying(env)?.playbackState, "playing");
+  removeFromPage(env, video);
+  video._paused = true;
+  fireOnDetached(env, video, "pause");
+  assert.equal(latestNowPlaying(env), null);
+});
+
+test("a video paused and then removed in the same task leaves the player", () => {
+  const env = loadPageScript({ overrides: { MediaStream: class MediaStream {} } });
+  const video = playingVideo(env);
+  video.pause();
+  removeFromPage(env, video);
+  fireOnDetached(env, video, "pause");
+  assert.equal(latestNowPlaying(env), null);
+});
+
+for (const pausedFirst of [false, true]) {
+  test(`a playing video whose source is cleared with load() and then removed leaves the player${pausedFirst ? ", after a pause() too" : ""}`, () => {
+    const env = loadPageScript({ overrides: { MediaStream: class MediaStream {} } });
+    const video = playingVideo(env);
+    assert.equal(latestNowPlaying(env)?.playbackState, "playing");
+    if (pausedFirst) video.pause();
+    unloadSource(video);
+    removeFromPage(env, video);
+    fireOnDetached(env, video, "abort", "emptied");
+    assert.equal(latestNowPlaying(env), null);
+  });
+}
+
+const viewerTeardowns = {
+  "removes": (video) => {
+    video._paused = true;
+    return ["pause"];
+  },
+  "clears with load() and removes": (video) => {
+    unloadSource(video);
+    return ["abort", "emptied"];
+  },
+};
+
+for (const [name, teardown] of Object.entries(viewerTeardowns)) {
+  test(`closing a viewer whose second video the page ${name} leaves no stale playing report`, () => {
+    const env = loadPageScript({ overrides: { MediaStream: class MediaStream {} } });
+    const inline = playingVideo(env);
+    const viewer = shownVideo(env);
+    Object.assign(viewer, { tagName: "VIDEO", muted: false, volume: 1, ended: false, duration: 120, currentTime: 41.8 });
+    inline.pause();
+    fireOnPage(env, inline, "pause");
+    env.setPageMedia([inline, viewer]);
+    viewer._paused = false;
+    fireOnPage(env, viewer, "playing");
+    assert.equal(latestNowPlaying(env)?.playbackState, "playing");
+    const events = teardown(viewer);
+    removeFromPage(env, viewer, { leftOnPage: [inline] });
+    fireOnDetached(env, viewer, ...events);
+    assert.equal(latestNowPlaying(env), null);
+  });
+}
+
+test("a video paused and hidden but kept on the page stays in the player as paused", () => {
+  const env = loadPageScript({ overrides: { MediaStream: class MediaStream {} } });
+  const video = playingVideo(env);
+  video.currentTime = 12;
+  video.pause();
+  video._style = { display: "none" };
+  fireOnPage(env, video, "pause");
+  const report = latestNowPlaying(env);
+  assert.equal(report?.playbackState, "paused");
+  assert.equal(report?.position, 12);
+});
+
 const TOP_FRAME_ONLY_MESSAGES = ["theme", "scroll", "selection", "pinch"];
 
 test("a subframe runs none of the top frame's theme, scroll, selection or pinch work", () => {

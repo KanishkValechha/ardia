@@ -545,10 +545,11 @@
   const watchRemoval = (m) => {
     if (watched.has(m)) return;
     watched.add(m);
-    m.addEventListener("pause", () => {
+    const reportIfRemoved = () => {
       if (m.isConnected || tracked.has(m)) return;
       reportNowPlaying();
-    });
+    };
+    for (const type of ["pause", "emptied"]) m.addEventListener(type, reportIfRemoved);
   };
   const mediaEvents = ["play", "playing", "pause", "ended", "volumechange", "emptied", "seeked", "ratechange", "loadedmetadata"];
   for (const e of mediaEvents) document.addEventListener(e, onMediaEvent, true);
