@@ -15,6 +15,8 @@ use super::{
     pill_reach, pointer_presence, session_artist, session_title, settled_under_pointer,
 };
 use crate::HostCommand;
+use crate::media::call_card::{call_lower, call_tick_ms};
+use crate::media::call_controls::{Press, call_button, call_buttons, call_mute_button};
 use crate::media::marquee::marquee;
 use crate::media::mini_player::{
     animating, media_tokens, mute_title, muted, next_elapsed_tick_ms, now_ms, pip_control, ticker,
@@ -72,7 +74,17 @@ pub fn card(c: &Chrome, card: Card) -> AnyElement {
     let rate = shown_rate(session).filter(|_| !call);
     let span = m.span(width);
     let mut wanted_controls = vec![if call { Control::Mute } else { Control::Volume }];
-    if !call {
+    if call {
+        wanted_controls.extend(
+            call_buttons(
+                c.host.media_access(&tab.id),
+                c.host.call_mute(&tab.id),
+                &session.now,
+            )
+            .into_iter()
+            .map(Control::Call),
+        );
+    } else {
         wanted_controls.extend([Control::Back, Control::Play, Control::Ahead]);
     }
     if session.now.has_video || c.host.media_pip_open(&tab.id) {
@@ -173,29 +185,27 @@ pub fn card(c: &Chrome, card: Card) -> AnyElement {
                 }
                 .into_any_element()
             }
-            Control::Mute => {
-                let host = Arc::clone(c.host);
-                let pressed_tab = tab.clone();
-                button(
-                    c,
-                    m.button,
-                    Glyph {
-                        id: format!("{key}:call-mute"),
-                        name: if muted(c, tab) {
-                            "speaker.slash.fill"
-                        } else {
-                            "speaker.wave.2.fill"
-                        },
-                        tip: mute_title(c, tab),
-                        enabled: live,
-                        hold: hold(slot),
-                    },
-                    move |_, _| {
-                        ardia_telemetry::counts::count("media_card_call_mutes");
-                        toggle_mute(&host, &pressed_tab)
-                    },
-                )
-            }
+            Control::Mute => call_mute_button(
+                c,
+                Press {
+                    key,
+                    tab,
+                    side: m.button,
+                    enabled: live,
+                    hold: hold(slot),
+                },
+            ),
+            Control::Call(call) => call_button(
+                c,
+                call,
+                Press {
+                    key,
+                    tab,
+                    side: m.button,
+                    enabled: live,
+                    hold: hold(slot),
+                },
+            ),
             Control::Play => {
                 let playing = session.now.is_playing();
                 button(
@@ -342,6 +352,8 @@ pub fn card(c: &Chrome, card: Card) -> AnyElement {
             pointer: resting_pressable,
             hold: hold(SEEK_SLOT),
         })
+    } else if call {
+        call_lower(c, tab, session, reveal)
     } else {
         let artist = session_artist(tab, session);
         let reset = format!("{}|{}", session.now.title, session.now.artist);
@@ -356,17 +368,21 @@ pub fn card(c: &Chrome, card: Card) -> AnyElement {
             )
             .into_any_element()
     };
-    let tick = (ticking && session.now.is_playing())
-        .then(|| {
-            next_elapsed_tick_ms(
-                session.now.position_at(now_ms()),
-                session.now.duration,
-                session.now.rate,
-                session.now.looping,
-            )
-        })
-        .flatten()
-        .map(|every| ticker(format!("{key}:tick"), every));
+    let tick = if call {
+        call_tick_ms(ticking, &session.now)
+    } else {
+        (ticking && session.now.is_playing())
+            .then(|| {
+                next_elapsed_tick_ms(
+                    session.now.position_at(now_ms()),
+                    session.now.duration,
+                    session.now.rate,
+                    session.now.looping,
+                )
+            })
+            .flatten()
+    }
+    .map(|every| ticker(format!("{key}:tick"), every));
     let title = session_title(tab, session);
     let under_rates = if rates.over_art {
         1.0 - picker.openness

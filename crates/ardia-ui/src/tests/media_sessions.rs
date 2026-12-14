@@ -144,7 +144,7 @@ fn card_height(browser: &Browser, cx: &mut TestAppContext) -> f32 {
     height(browser.bounds(cx, "sidebar-player").expect("card"))
 }
 
-fn set_sidebar_width(browser: &Browser, cx: &mut TestAppContext, width: f32) {
+pub(super) fn set_sidebar_width(browser: &Browser, cx: &mut TestAppContext, width: f32) {
     browser.act(
         cx,
         Action::UpdateSettings {

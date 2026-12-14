@@ -13,16 +13,16 @@ use crate::settings::rows::Pane;
 use crate::{UiHost, bind_global_keybindings, open_settings_window};
 
 #[derive(Clone, Debug)]
-struct Spoken {
+pub(super) struct Spoken {
     node: NodeId,
     role: Role,
-    label: String,
+    pub(super) label: String,
     presses: bool,
     selected: Option<bool>,
     disabled: bool,
 }
 
-fn spoken(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Spoken> {
+pub(super) fn spoken(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Spoken> {
     window
         .update(cx, |_, window, _| window.activate_a11y_for_tests())
         .expect("the window is open");

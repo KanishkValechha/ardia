@@ -9,6 +9,7 @@ pub enum MediaCommand {
     SeekTo(f64),
     SetVolume(f64),
     SetRate(f64),
+    HangUp,
 }
 
 impl MediaCommand {
@@ -23,6 +24,7 @@ impl MediaCommand {
             MediaCommand::SeekTo(seconds) => ("seekTo", seconds),
             MediaCommand::SetVolume(level) => ("volume", level),
             MediaCommand::SetRate(rate) => ("rate", rate),
+            MediaCommand::HangUp => ("hangup", 0.0),
         }
     }
 

@@ -8,6 +8,8 @@ use gpui::{
 
 use super::{Action, Hold, LIVE_DOT, Metrics, PLAY_GLYPH, act, focusable, session_title};
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
+use crate::media::call_card::call_marks;
+use crate::media::call_controls::capture_dot;
 use crate::media::marquee::marquee;
 use crate::media::mini_player::{
     ART_HOVER_SCRIM, animating, art_fade, artwork, media_tokens, muted,
@@ -150,13 +152,23 @@ pub(super) fn art(c: &Chrome, a: Art) -> AnyElement {
 pub(super) fn title_row(c: &Chrome, key: &str, tab: &Tab, session: &Session, m: Metrics) -> Div {
     let title = session_title(tab, session);
     let reset = format!("{}|{}", session.now.title, session.now.artist);
+    let call = session.now.is_call(c.host.media_access(&tab.id));
+    let marks = if call {
+        call_marks(c, tab)
+    } else {
+        muted(c, tab)
+            .then_some("speaker.slash.fill")
+            .into_iter()
+            .collect()
+    };
     div()
         .size_full()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(space::XS))
-        .when(session.now.is_live(), |this| {
+        .when(call, |this| this.child(capture_dot(c, tab)))
+        .when(!call && session.now.is_live(), |this| {
             this.child(
                 div()
                     .id("live")
@@ -167,16 +179,16 @@ pub(super) fn title_row(c: &Chrome, key: &str, tab: &Tab, session: &Session, m: 
                     .bg(c.p.destructive),
             )
         })
-        .when(muted(c, tab), |this| {
-            this.child(symbol(
+        .children(marks.into_iter().map(|name| {
+            symbol(
                 c.host.as_ref(),
-                "speaker.slash.fill",
+                name,
                 type_size::badge(),
                 m.title_line,
                 SymbolWeight::Regular,
                 c.p.text_secondary,
-            ))
-        })
+            )
+        }))
         .child(
             div().flex_1().min_w_0().flex().child(
                 marquee(key, &reset, 1, "title", title)

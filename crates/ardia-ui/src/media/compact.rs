@@ -13,6 +13,8 @@ use gpui::{
 
 use crate::HostCommand;
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
+use crate::media::call::CallControl;
+use crate::media::call_controls::CallButton;
 use crate::media::rail::HIT;
 use crate::media::session::{MediaAction, Session};
 use crate::media::speed::SPEEDS;
@@ -48,7 +50,10 @@ pub const CLOSE_SLOT: usize = 4;
 pub const SPEED_SLOT: usize = 5;
 pub const VOLUME_SLOT: usize = 6;
 pub const MUTE_SLOT: usize = 7;
-pub const RATE_SLOTS: usize = 8;
+pub const CAMERA_SLOT: usize = 8;
+pub const MICROPHONE_SLOT: usize = 9;
+pub const HANG_UP_SLOT: usize = 10;
+pub const RATE_SLOTS: usize = 11;
 pub const SEEK_SLOT: usize = RATE_SLOTS + SPEEDS.len();
 pub const ROOT_SLOT: usize = SEEK_SLOT + 1;
 pub const SLOTS: usize = ROOT_SLOT + 1;
@@ -216,6 +221,7 @@ pub enum Control {
     Ahead,
     Pip,
     Close,
+    Call(CallButton),
 }
 
 impl Control {
@@ -228,6 +234,11 @@ impl Control {
             Control::Ahead => AHEAD_SLOT,
             Control::Pip => PIP_SLOT,
             Control::Close => CLOSE_SLOT,
+            Control::Call(button) => match button.control {
+                CallControl::Camera => CAMERA_SLOT,
+                CallControl::Microphone => MICROPHONE_SLOT,
+                CallControl::HangUp => HANG_UP_SLOT,
+            },
         }
     }
 
@@ -236,7 +247,10 @@ impl Control {
     }
 
     fn kept(self) -> bool {
-        matches!(self, Control::Play | Control::Pip | Control::Close)
+        matches!(
+            self,
+            Control::Play | Control::Pip | Control::Close | Control::Call(_)
+        )
     }
 
     fn sound(self) -> bool {
@@ -547,6 +561,43 @@ mod tests {
                 &[Control::Mute, Control::Pip, Control::Close],
             );
             assert!(!row.over_art && row.has(Control::Mute), "{width}");
+        }
+    }
+
+    #[test]
+    fn a_narrow_call_card_drops_its_speaker_before_any_call_button() {
+        let capture = crate::host_data::MediaCapture {
+            camera: true,
+            microphone: true,
+            screen: false,
+        };
+        let now = crate::media::session::NowPlaying::sanitized(&serde_json::json!({
+            "playbackState": "playing",
+            "actions": ["hangup"],
+            "controllable": true,
+        }))
+        .unwrap();
+        let calls: Vec<Control> = crate::media::call_controls::call_buttons(
+            capture,
+            crate::media::call::CallMute::default(),
+            &now,
+        )
+        .into_iter()
+        .map(Control::Call)
+        .collect();
+        let mut wanted = vec![Control::Mute];
+        wanted.extend(calls.iter().copied());
+        wanted.extend([Control::Pip, Control::Close]);
+        for width in [172.0, 240.0, 320.0] {
+            let row = lay_out(width, metrics(width), false, &wanted);
+            for control in &wanted {
+                assert!(row.has(*control), "{width}: {control:?}");
+            }
+        }
+        let row = lay_out(124.0, metrics(124.0), false, &wanted);
+        assert!(!row.has(Control::Mute));
+        for control in calls.iter().chain(&[Control::Pip, Control::Close]) {
+            assert!(row.has(*control), "{control:?}");
         }
     }
 
