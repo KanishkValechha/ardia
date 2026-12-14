@@ -58,7 +58,7 @@ impl RenderOnce for KeyboardSwitch {
     }
 }
 
-pub(super) fn keyboard_switch(
+pub(crate) fn keyboard_switch(
     c: &Chrome,
     id: gpui::ElementId,
     element: gpui::Stateful<gpui::Div>,

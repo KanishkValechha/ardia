@@ -4913,6 +4913,7 @@ impl UiHost for AppCoordinator {
             HostCommand::EnterPip(tab) => self.enter_pip(tab),
             HostCommand::ToggleMediaPip(tab) => self.toggle_pip_for(tab),
             HostCommand::Media(tab, action) => self.run_media_action(tab, action),
+            HostCommand::Call(tab, control) => self.run_call_control(tab, control),
             HostCommand::DismissPlayer(tab) => self.dismiss_media_player(&tab),
             HostCommand::ShareTab(tab) => self.share_tab(tab),
             HostCommand::CopyScreenshot(tab) => {
@@ -5934,6 +5935,10 @@ impl UiHost for AppCoordinator {
 
     fn media_session(&self, tab_id: &TabId) -> Option<ardia_ui::media::session::Session> {
         self.media_session_of(tab_id)
+    }
+
+    fn call_mute(&self, tab_id: &TabId) -> ardia_ui::media::call::CallMute {
+        self.call_mute_of(tab_id)
     }
 
     fn menu_bar_shown_over(&self, window: &gpui::Window) -> bool {

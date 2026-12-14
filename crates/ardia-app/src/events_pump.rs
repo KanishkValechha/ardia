@@ -1356,6 +1356,7 @@ impl AppCoordinator {
                     drop(bridge);
                     if changed {
                         self.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
+                        self.refresh_call_session(&tab);
                     }
                 }
             }
