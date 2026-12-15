@@ -50,7 +50,7 @@ pub struct NewTab {
     pub snapshot: Option<Box<TabSnapshot>>,
     pub require_profile: Option<ProfileId>,
     pub opens_split: bool,
-    pub container: Option<ContainerId>,
+    pub container: Option<Option<ContainerId>>,
     pub by_page: bool,
 }
 
@@ -504,6 +504,10 @@ pub enum Action {
     DeleteContainer {
         profile: ProfileId,
         container: ContainerId,
+    },
+    SetDefaultContainer {
+        profile: ProfileId,
+        container: Option<ContainerId>,
     },
     OpenInContainer {
         profile: ProfileId,
