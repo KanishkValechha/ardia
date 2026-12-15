@@ -1053,7 +1053,7 @@ fn choice_popup(
     )
 }
 
-fn raw_choice_popup(
+pub(super) fn raw_choice_popup(
     view: &SettingsWindowView,
     row: &'static Row,
     current: &str,
@@ -2875,6 +2875,7 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
                 vec![set("searchEngine", value.to_owned())]
             })
         }
+        Custom::DefaultContainer => crate::settings::default_container::picker(view, row),
         Custom::DefaultProfile => profile_popup(
             view,
             row.id,
