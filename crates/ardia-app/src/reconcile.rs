@@ -373,6 +373,7 @@ impl AppCoordinator {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let state = self.store().snapshot();
         self.apply_link_keys(&state, &engine);
+        self.apply_selection_search(&state, engine.as_ref());
         let requested = self.bridge.lock().gpui_requested.len();
         let shows_before_tabs = show_windows_first
             && self
@@ -458,6 +459,7 @@ impl AppCoordinator {
         self.apply_video_upscaling(state.settings.video_upscaling, &engine);
         self.apply_adaptive_dark(&state, &engine);
         self.apply_pip_close_pauses_video(state.settings.pip_close_pauses_video, &engine);
+        self.apply_pip_glass(state.settings.liquid_glass_enabled(), &engine);
         self.sync_global_hotkey();
         self.apply_command_scroll_zoom(state.settings.command_scroll_zoom);
         self.apply_mouse_gestures(state.settings.mouse_gestures);
@@ -903,6 +905,7 @@ impl AppCoordinator {
         {
             log::warn!("{tab}'s old page didn't close: {problem}");
         }
+        self.schedule_memory_trim();
     }
 
     fn refresh_profile_bindings(&self, state: &BrowserState) {
@@ -2012,6 +2015,7 @@ impl AppCoordinator {
                 #[cfg(target_os = "macos")]
                 self.fetch_extensions(profile);
                 self.push_memory_saver();
+                self.wake_lifecycle();
                 return Some(id);
             }
             self.note_profile_reopening(&wanted);
@@ -2033,6 +2037,7 @@ impl AppCoordinator {
             let result = reply.await;
             if let Some(me) = me.upgrade() {
                 me.profile_ready(&wanted, wait_id, expected, result);
+                me.wake_profile_load_waiters(&wanted);
             }
         });
         self.engine_profile(profile)
@@ -2232,6 +2237,7 @@ impl AppCoordinator {
                 if !profile.is_incognito() {
                     self.fetch_extensions(profile);
                 }
+                self.wake_lifecycle();
                 if !profile.is_incognito() {
                     self.push_memory_saver();
                 }
@@ -3211,11 +3217,7 @@ mod little_frame_tests {
     fn coordinator_with_backend(
         backend: EngineBackend,
     ) -> (Arc<AppCoordinator>, Arc<ardia_engine::MockBrowserEngine>) {
-        let store = Arc::new(ardia_state::BrowserStore::in_memory(
-            BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(Default::default()),
-                1_795_000_000_000,
-            ),
+        let store = Arc::new(crate::test_fixtures::fresh_store(
             ardia_state::ids::IdGen::with_launch("reconcile"),
         ));
         let engine = Arc::new(ardia_engine::MockBrowserEngine::started().reporting(backend));
@@ -5005,11 +5007,7 @@ mod tests {
             let engine: Arc<dyn BrowserEngine> =
                 Arc::new(DesktopEngine::new(SharedTransport(transport.clone())).unwrap());
             engine.run_with_args(&[]).unwrap();
-            let store = Arc::new(ardia_state::BrowserStore::in_memory(
-                BrowserState::from_session(
-                    ardia_state::persistence::session::SessionData::fresh(Default::default()),
-                    1_795_000_000_000,
-                ),
+            let store = Arc::new(crate::test_fixtures::fresh_store(
                 ardia_state::ids::IdGen::with_launch("slot-reconcile"),
             ));
             let app = AppCoordinator::new(
@@ -5507,6 +5505,100 @@ mod tests {
             })
             .expect("the shortcut can be disabled");
         assert!(!pre_handle(event("\u{19}", backtab)));
+        assert!(h.app.take_effects().is_empty());
+    }
+
+    #[test]
+    fn mac_page_key_preflight_reserves_rebound_tab_switcher_shortcuts() {
+        use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
+        use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
+        use ardia_state::shortcuts::{Key, Modifiers as ShortcutModifiers, Shortcut};
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Mac, false);
+        let engine_window = h.app.engine_window(&h.window).expect("attached");
+        let cmd_backtick = Shortcut::new(Key::Char('`'), ShortcutModifiers::COMMAND);
+        let cmd_shift_backtick = Shortcut::new(
+            Key::Char('`'),
+            ShortcutModifiers {
+                command: true,
+                shift: true,
+                ..ShortcutModifiers::NONE
+            },
+        );
+        h.app
+            .dispatch_action(Action::SetShortcut {
+                id: SWITCHER_FORWARD.to_owned(),
+                shortcut: Some(cmd_backtick),
+            })
+            .expect("forward shortcut rebound");
+        h.app
+            .dispatch_action(Action::SetShortcut {
+                id: SWITCHER_BACKWARD.to_owned(),
+                shortcut: Some(cmd_shift_backtick),
+            })
+            .expect("backward shortcut rebound");
+        h.app.take_effects();
+        let policy = crate::policy::AppPolicy::new(Arc::downgrade(&h.app), Vec::new());
+        let event = |key_code, characters: &str, modifiers| KeyEvent {
+            kind: KeyEventKind::Down,
+            key_code,
+            characters_ignoring_modifiers: characters.to_owned(),
+            modifiers,
+            ..KeyEvent::default()
+        };
+        let pre_handle = |event| {
+            ardia_engine::policy::decide(
+                &policy,
+                &|| true,
+                &json!({"question": "preHandleKey", "window": engine_window.get(), "event": event}),
+            ) == Some(true)
+        };
+        let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        for (characters, modifiers, expected) in [
+            ("`", Modifiers::COMMAND, SWITCHER_FORWARD),
+            ("~", cmd_shift, SWITCHER_BACKWARD),
+            ("`", cmd_shift, SWITCHER_BACKWARD),
+        ] {
+            assert!(
+                pre_handle(event(50, characters, modifiers)),
+                "rebound {expected} ({characters:?}) must be taken before Chromium or AppKit"
+            );
+            let effects = h.app.take_effects();
+            assert!(
+                matches!(
+                    effects.as_slice(),
+                    [ShellEffect::RunCommand { window, command, .. }]
+                        if window == &h.window && command == expected
+                ),
+                "{effects:?}"
+            );
+        }
+        let release = KeyEvent {
+            kind: KeyEventKind::Up,
+            ..event(50, "`", Modifiers::COMMAND)
+        };
+        for (left_to_page, what) in [
+            (release, "the backtick release"),
+            (event(50, "`", Modifiers::NONE), "a plain backtick"),
+            (
+                event(48, "\t", Modifiers::CONTROL),
+                "unbound Ctrl+Tab after rebind",
+            ),
+            (
+                event(48, "\u{19}", Modifiers::CONTROL | Modifiers::SHIFT),
+                "unbound Ctrl+Shift+Tab after rebind",
+            ),
+        ] {
+            assert!(!pre_handle(left_to_page), "{what} stays with the page");
+        }
+        h.app
+            .dispatch_action(Action::SetShortcut {
+                id: SWITCHER_FORWARD.to_owned(),
+                shortcut: None,
+            })
+            .expect("the rebound shortcut can be disabled");
+        assert!(!pre_handle(event(50, "`", Modifiers::COMMAND)));
         assert!(h.app.take_effects().is_empty());
     }
 

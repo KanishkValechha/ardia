@@ -246,11 +246,6 @@ pub fn tab_extras(
     };
     extras::TabExtras {
         pip_open: c.host.media_pip_open(&tab.id),
-        playback_rate: c
-            .host
-            .media_session(&tab.id)
-            .as_ref()
-            .and_then(crate::media::speed::shown_rate),
         page_unread: ardia_state::unread::page_unread(tab).is_some(),
         calendar,
     }
@@ -2737,11 +2732,10 @@ mod menu_window_tests {
         let browser = Browser::open(cx);
         browser.act(
             cx,
-            ardia_state::Action::UpdateSettings {
-                patch: ardia_state::settings::SettingsPatch::new()
+            crate::settings::panes::update_settings(
+                ardia_state::settings::SettingsPatch::new()
                     .set("sidebarSide", ardia_state::model::SidebarSide::Right),
-                from_sync: false,
-            },
+            ),
         );
         browser.redraw(cx);
         let viewport = browser

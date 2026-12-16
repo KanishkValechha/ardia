@@ -1066,10 +1066,6 @@ pub fn tab_menu_full(
     );
     quick.extend(split_items(state, tab, &f));
     quick.extend(mute_items(state, tab));
-    quick.extend(crate::media::speed::speed_entries(
-        tab,
-        extras.playback_rate,
-    ));
     quick.extend(pip_entries(tab, extras.pip_open));
     let mut places = pin_items(state, tab, &f);
     places.push(move_to(state, window, tab, &f));
@@ -1466,7 +1462,7 @@ pub fn shared_folder_items(group: &GroupId, shared: &SharedFolderMenu) -> Vec<Me
                     .entry(),
                 MenuEntry::Separator,
                 share,
-                MenuItem::new("revealFolder", "Show in Finder")
+                MenuItem::new("revealFolder", crate::platform_copy::SHOW_IN_FILE_MANAGER)
                     .icon(Icon::Folder)
                     .msg(shared_command("reveal", group))
                     .entry(),
@@ -1738,10 +1734,7 @@ pub fn profile_switch_items(
 }
 
 fn settings(patch: SettingsPatch) -> Msg {
-    store(Action::UpdateSettings {
-        patch,
-        from_sync: false,
-    })
+    store(crate::settings::panes::update_settings(patch))
 }
 
 pub fn bookmarks_bar_shown(state: &BrowserState, window: &BrowserWindow) -> bool {

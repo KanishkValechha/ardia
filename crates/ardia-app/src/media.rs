@@ -1,6 +1,5 @@
 mod call;
 mod pip;
-mod speed;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -76,6 +75,7 @@ pub struct MediaState {
     pub auto_pip_applied: Option<bool>,
     pub video_upscaling_applied: Option<bool>,
     pub pip_close_pauses_video_applied: Option<bool>,
+    pub pip_glass_applied: Option<bool>,
     pub autoplay_blocked_at: HashMap<TabId, std::time::Instant>,
     pub full_screen_refused_at: HashMap<TabId, std::time::Instant>,
     pub full_screen_pip_hold: FullScreenPipHold,
@@ -667,11 +667,8 @@ impl AppCoordinator {
 
     pub(crate) fn shows_mini_player_for(&self, tab: &TabId) -> bool {
         let state = self.store.snapshot();
-        self.bridge
-            .lock()
-            .media
-            .book
-            .shows_hover_player(&state, tab)
+        let bridge = self.bridge.lock();
+        bridge.media.book.shows_hover_player(&state, tab)
     }
 
     pub(crate) fn hover_player_waits_for_playback_for(&self, tab: &TabId) -> bool {
@@ -828,6 +825,16 @@ impl AppCoordinator {
             Err(problem) => {
                 log::debug!("the engine didn't take the PiP close setting: {problem}")
             }
+        }
+    }
+
+    pub(crate) fn apply_pip_glass(&self, glass: bool, engine: &Arc<dyn BrowserEngine>) {
+        if !cfg!(target_os = "macos") || self.bridge.lock().media.pip_glass_applied == Some(glass) {
+            return;
+        }
+        match engine.set_pip_glass(glass) {
+            Ok(()) => self.bridge.lock().media.pip_glass_applied = Some(glass),
+            Err(problem) => log::debug!("the engine didn't take the PiP glass setting: {problem}"),
         }
     }
 

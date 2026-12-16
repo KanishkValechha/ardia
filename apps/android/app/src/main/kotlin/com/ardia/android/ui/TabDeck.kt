@@ -1,13 +1,13 @@
 package com.ardia.android.ui
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -67,6 +67,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -76,6 +77,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.ardia.android.browse.Browser
+import com.ardia.android.browse.TabGroupLayout
+import com.ardia.android.browse.TabGroupWords
 import com.ardia.android.browse.parseTone
 import com.ardia.android.theme.LocalAppDark
 import com.ardia.android.theme.LocalMaterialDesign
@@ -87,10 +90,12 @@ import com.ardia.design.LocalProfileLook
 import com.ardia.mobile.SettingKey
 import com.ardia.mobile.SettingValue
 import com.ardia.mobile.Tab
+import com.ardia.mobile.TabGroup
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -120,6 +125,13 @@ data class DeckGeometry(
 
     fun visible(relative: Float, isLast: Boolean): Float =
         if (isLast) cardWidth else min(cardWidth, max(0f, leading(relative + 1f) - leading(relative)))
+
+    fun mountedIndices(scroll: Float, count: Int): IntRange {
+        val first = (floor(scroll).toInt() + 1 - DeckPhysics.MOUNT_REACH).coerceIn(0, count)
+        var end = first
+        while (end < count && DeckPhysics.mounted(end - scroll, leading(end - scroll), width)) end++
+        return first until end
+    }
 
     companion object {
         private const val CARD_WIDTH = 306f / 440f
@@ -213,11 +225,15 @@ fun TabDeck(browser: Browser) {
     val grid = (values[SettingKey.DECK_GRID] as? SettingValue.Bool)?.v1 == true && !materialYouOn(values)
     val pictureRevision by browser.pictures.revision.collectAsState()
     var query by remember(incognito) { mutableStateOf("") }
+    val allGroups by browser.store.groups.collectAsState()
+    var naming by remember { mutableStateOf<GroupNaming?>(null) }
     val all = remember(snapshot, incognito) { browser.visibleTabs(incognito) }
-    val tabs = remember(all, query) {
-        val needle = query.trim().lowercase()
-        if (needle.isEmpty()) all else all.filter { it.title.lowercase().contains(needle) || it.url.lowercase().contains(needle) }
-    }
+    val ordered = remember(all, grid) { if (grid) all.sortedBy { it.position } else all }
+    val groups = remember(ordered, allGroups) { TabGroupLayout.scoped(allGroups, ordered.map { it.id }) }
+    val slots = remember(ordered, groups, query) { TabGroupLayout.deck(ordered, groups, query) }
+    val tabs = remember(slots) { slots.map { it.tab } }
+    val groupNames = remember(slots) { slots.mapNotNull { slot -> slot.group?.let { slot.tab.id to it.name } }.toMap() }
+    val onNewGroup: (Tab) -> Unit = { naming = GroupNaming.creating(it) }
     val density = LocalDensity.current
     val status = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navigation = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -232,6 +248,7 @@ fun TabDeck(browser: Browser) {
             if (tabs.isEmpty()) {
                 DeckEmpty(
                     searching = query.isNotBlank(),
+                    hasGroups = groups.isNotEmpty(),
                     incognito = incognito,
                     onArchive = browser::openArchive,
                     modifier = Modifier.align(Alignment.Center).padding(horizontal = 24.dp),
@@ -239,19 +256,22 @@ fun TabDeck(browser: Browser) {
             } else if (grid) {
                 TabGrid(
                     browser = browser,
-                    tabs = remember(tabs) { tabs.sortedBy { it.position } },
+                    tabs = tabs,
                     g = remember(maxWidth, maxHeight) { TabGridGeometry.of(maxWidth.value, maxHeight.value) },
                     selectedId = snapshot.selectedId,
                     pictureRevision = pictureRevision,
                     incognito = incognito,
                     top = status + Bar.topAppBar + (TabGridGeometry.BELOW_HEADER - TabGridGeometry.TOP_FADE).dp,
                     bottom = navigation + Bar.inset + Bar.height + 16.dp,
+                    groups = groups,
+                    groupNames = groupNames,
+                    onNewGroup = onNewGroup,
                 )
             } else {
-                DeckCards(browser, tabs, geometry, snapshot.selectedId, pictureRevision)
+                DeckCards(browser, tabs, geometry, snapshot.selectedId, pictureRevision, groups, groupNames, onNewGroup)
             }
         }
-        DeckTopBar(browser, incognito)
+        DeckTopBar(browser, incognito, groups, ordered.map { it.id }) { group -> naming = GroupNaming.Rename(group.id, group.name) }
         BarPlace {
             DeckBar(
                 incognito = incognito,
@@ -268,22 +288,31 @@ fun TabDeck(browser: Browser) {
             )
         }
     }
+    naming?.let { GroupNameDialog(browser, it) { naming = null } }
 }
 
 @Composable
-private fun DeckCards(browser: Browser, tabs: List<Tab>, g: DeckGeometry, selectedId: String?, pictureRevision: Long) {
+private fun DeckCards(
+    browser: Browser,
+    tabs: List<Tab>,
+    g: DeckGeometry,
+    selectedId: String?,
+    pictureRevision: Long,
+    groups: List<TabGroup>,
+    groupNames: Map<String, String>,
+    onNewGroup: (Tab) -> Unit,
+) {
     val haptics = LocalHapticFeedback.current
     val reduceMotion = LocalReduceMotion.current
     val count = tabs.size
     val last = (count - 1).coerceAtLeast(0).toFloat()
-    val start = tabs.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 }?.toFloat() ?: last
-    val scroll = remember { Animatable(start) }
+    val scroll = remember { Animatable(tabs.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 }?.toFloat() ?: last) }
     val lifts = remember { mutableStateMapOf<String, Float>() }
     LaunchedEffect(count) {
         if (scroll.value > last) scroll.snapTo(last)
     }
     val mounted by remember(count, g) {
-        derivedStateOf { (0 until count).filter { DeckPhysics.mounted(it - scroll.value, g.leading(it - scroll.value), g.width) } }
+        derivedStateOf { g.mountedIndices(scroll.value, count) }
     }
     Box(Modifier.fillMaxSize().deckScroll(scroll, g, count, reduceMotion)) {
         mounted.forEach { index ->
@@ -297,6 +326,9 @@ private fun DeckCards(browser: Browser, tabs: List<Tab>, g: DeckGeometry, select
                     isLast = index == count - 1,
                     z = index.toFloat(),
                     pictureRevision = pictureRevision,
+                    groupName = groupNames[tab.id],
+                    groups = groups,
+                    onNewGroup = onNewGroup,
                     lift = lifts[tab.id] ?: 0f,
                     onLift = { lifts[tab.id] = it },
                     onOpen = { browser.showTab(tab.id) },
@@ -339,7 +371,7 @@ private fun Modifier.deckScroll(scroll: Animatable<Float, *>, g: DeckGeometry, c
             launch {
                 follower.join()
                 val target = DeckPhysics.settleTarget(scroll.value, velocity, g.spacing, count).toFloat()
-                val initial = if (reduceMotion) 0f else DeckPhysics.settleVelocity(velocity, g.spacing)
+                val initial = if (reduceMotion) 0f else DeckPhysics.settleVelocity(velocity, g.spacing, target - scroll.value)
                 scroll.animateTo(target, DeckPhysics.settleSpec(reduceMotion), initial)
             }
         }
@@ -347,7 +379,19 @@ private fun Modifier.deckScroll(scroll: Animatable<Float, *>, g: DeckGeometry, c
 }
 
 @Composable
-private fun TabGrid(browser: Browser, tabs: List<Tab>, g: TabGridGeometry, selectedId: String?, pictureRevision: Long, incognito: Boolean, top: Dp, bottom: Dp) {
+private fun TabGrid(
+    browser: Browser,
+    tabs: List<Tab>,
+    g: TabGridGeometry,
+    selectedId: String?,
+    pictureRevision: Long,
+    incognito: Boolean,
+    top: Dp,
+    bottom: Dp,
+    groups: List<TabGroup>,
+    groupNames: Map<String, String>,
+    onNewGroup: (Tab) -> Unit,
+) {
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
     val focus = tabs.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 } ?: tabs.lastIndex
@@ -374,7 +418,7 @@ private fun TabGrid(browser: Browser, tabs: List<Tab>, g: TabGridGeometry, selec
         verticalArrangement = Arrangement.spacedBy(TabGridGeometry.ROW_SPACING.dp),
     ) {
         items(tabs, key = { it.id }) { tab ->
-            GridTile(browser, tab, g, tab.id == selectedId, pictureRevision, Modifier.animateItem()) {
+            GridTile(browser, tab, g, tab.id == selectedId, pictureRevision, groupNames[tab.id], groups, onNewGroup, Modifier.animateItem()) {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 browser.closeTab(tab.id)
             }
@@ -390,11 +434,26 @@ private fun TabGrid(browser: Browser, tabs: List<Tab>, g: TabGridGeometry, selec
 
 private const val GRID_NEW_TAB = "grid-new-tab"
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun GridTile(browser: Browser, tab: Tab, g: TabGridGeometry, selected: Boolean, pictureRevision: Long, modifier: Modifier, onClose: () -> Unit) {
+private fun GridTile(
+    browser: Browser,
+    tab: Tab,
+    g: TabGridGeometry,
+    selected: Boolean,
+    pictureRevision: Long,
+    groupName: String?,
+    groups: List<TabGroup>,
+    onNewGroup: (Tab) -> Unit,
+    modifier: Modifier,
+    onClose: () -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    var menu by remember(tab.id) { mutableStateOf(false) }
     val swipe = remember(tab.id) { Animatable(0f) }
+    val reduceMotion = LocalReduceMotion.current
     var picture by remember(tab.id) { mutableStateOf<ImageBitmap?>(browser.pictures.cached(tab.id)) }
     LaunchedEffect(tab.snapshotFile, pictureRevision) {
         picture = browser.pictures.load(tab.id, tab.snapshotFile) ?: picture
@@ -409,7 +468,7 @@ private fun GridTile(browser: Browser, tab: Tab, g: TabGridGeometry, selected: B
                 translationX = swipe.value
                 alpha = TabGridGeometry.swipeFade(swipe.value / density, g.columnWidth)
             }
-            .pointerInput(tab.id, g) {
+            .pointerInput(tab.id, g, reduceMotion) {
                 val tracker = VelocityTracker()
                 var travelled = 0f
                 detectHorizontalDragGestures(
@@ -425,11 +484,11 @@ private fun GridTile(browser: Browser, tab: Tab, g: TabGridGeometry, selected: B
                                 swipe.animateTo(away, tween(180, easing = EmphasizedAccelerate))
                                 onClose()
                             } else {
-                                swipe.animateTo(0f, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow))
+                                swipe.animateTo(0f, BrowserMotion.returnSpec(reduceMotion))
                             }
                         }
                     },
-                    onDragCancel = { scope.launch { swipe.animateTo(0f) } },
+                    onDragCancel = { scope.launch { swipe.animateTo(0f, BrowserMotion.returnSpec(reduceMotion)) } },
                     onHorizontalDrag = { change, amount ->
                         change.consume()
                         travelled += amount
@@ -468,7 +527,14 @@ private fun GridTile(browser: Browser, tab: Tab, g: TabGridGeometry, selected: B
                         contentDescription = "$title, ${shownHost(tab.url)}"
                         this.selected = selected
                     }
-                    .clickable(onClickLabel = "Open") { browser.showTab(tab.id) },
+                    .combinedClickable(
+                        onClickLabel = "Open",
+                        onLongClickLabel = TabGroupWords.groupMenu,
+                        onLongClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            menu = true
+                        },
+                    ) { browser.showTab(tab.id) },
             ) {
                 val shown = picture
                 if (shown != null) {
@@ -476,6 +542,8 @@ private fun GridTile(browser: Browser, tab: Tab, g: TabGridGeometry, selected: B
                 } else {
                     TabFace(tab, title, tone)
                 }
+                groupName?.let { GroupBadge(it, Modifier.align(Alignment.BottomStart)) }
+                TabGroupMenu(menu, { menu = false }, browser, tab, groups, onNewGroup)
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -531,6 +599,9 @@ private fun DeckCard(
     isLast: Boolean,
     z: Float,
     pictureRevision: Long,
+    groupName: String?,
+    groups: List<TabGroup>,
+    onNewGroup: (Tab) -> Unit,
     lift: Float,
     onLift: (Float) -> Unit,
     onOpen: () -> Unit,
@@ -539,9 +610,12 @@ private fun DeckCard(
     val scheme = MaterialTheme.colorScheme
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    var menu by remember(tab.id) { mutableStateOf(false) }
     val edge = with(density) { 16.dp.toPx() }
     val visible = { relative().let { r -> min(g.visible(r, isLast), max(0f, g.width - g.leading(r) - edge)) } }
     val liftOffset = remember(tab.id) { Animatable(lift) }
+    val reduceMotion = LocalReduceMotion.current
     var picture by remember(tab.id) { mutableStateOf<ImageBitmap?>(browser.pictures.cached(tab.id)) }
     LaunchedEffect(tab.snapshotFile, pictureRevision) {
         picture = browser.pictures.load(tab.id, tab.snapshotFile) ?: picture
@@ -574,9 +648,18 @@ private fun DeckCard(
                     .semantics {
                         contentDescription = "$title, ${shownHost(tab.url)}"
                         onClick(label = "Open") { onOpen(); true }
+                        onLongClick(label = TabGroupWords.groupMenu) { menu = true; true }
                     }
-                    .pointerInput(tab.id) { detectTapGestures(onTap = { onOpen() }) }
                     .pointerInput(tab.id) {
+                        detectTapGestures(
+                            onTap = { onOpen() },
+                            onLongPress = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                menu = true
+                            },
+                        )
+                    }
+                    .pointerInput(tab.id, g, reduceMotion) {
                         val threshold = g.cardHeight * 0.22f
                         detectVerticalDragGestures(
                             onDragEnd = {
@@ -585,12 +668,12 @@ private fun DeckCard(
                                         liftOffset.animateTo(-g.cardHeight * 1.3f, tween(180, easing = EmphasizedAccelerate))
                                         onClose()
                                     } else {
-                                        liftOffset.animateTo(0f, spring(dampingRatio = Spring.DampingRatioNoBouncy))
+                                        liftOffset.animateTo(0f, BrowserMotion.returnSpec(reduceMotion))
                                         onLift(0f)
                                     }
                                 }
                             },
-                            onDragCancel = { scope.launch { liftOffset.animateTo(0f) } },
+                            onDragCancel = { scope.launch { liftOffset.animateTo(0f, BrowserMotion.returnSpec(reduceMotion)) } },
                             onVerticalDrag = { change, amount ->
                                 change.consume()
                                 val next = liftOffset.value + amount
@@ -605,6 +688,8 @@ private fun DeckCard(
                 } else {
                     TabFace(tab, title, tone)
                 }
+                groupName?.let { GroupBadge(it, Modifier.align(Alignment.BottomStart)) }
+                TabGroupMenu(menu, { menu = false }, browser, tab, groups, onNewGroup)
             }
         }
     }

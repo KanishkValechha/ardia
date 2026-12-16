@@ -43,15 +43,15 @@ pub struct Shown {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Fade {
+pub(crate) struct Fade {
     from: f32,
     to: f32,
     started: Instant,
-    span: Duration,
+    pub(crate) span: Duration,
 }
 
 impl Fade {
-    fn alpha(&self, now: Instant, still: bool) -> f32 {
+    pub(crate) fn alpha(&self, now: Instant, still: bool) -> f32 {
         if still || self.span.is_zero() {
             return self.to;
         }
@@ -62,16 +62,20 @@ impl Fade {
         self.from + (self.to - self.from) * eased
     }
 
-    fn running(&self, now: Instant, still: bool) -> bool {
+    pub(crate) fn running(&self, now: Instant, still: bool) -> bool {
         !still && !self.span.is_zero() && now.saturating_duration_since(self.started) < self.span
     }
 
-    fn retarget(from: f32, to: f32, now: Instant, still: bool) -> Self {
+    pub(crate) fn retarget(from: f32, to: f32, now: Instant, still: bool) -> Self {
+        Self::over(from, to, now, still, HOVER_CARD_FADE_MS)
+    }
+
+    pub(crate) fn over(from: f32, to: f32, now: Instant, still: bool, full_ms: u64) -> Self {
         let distance = (to - from).abs();
         let ms = if still || distance < 1e-4 {
             0
         } else {
-            ((HOVER_CARD_FADE_MS as f32) * distance).round().max(1.0) as u64
+            ((full_ms as f32) * distance).round().max(1.0) as u64
         };
         Self {
             from,
@@ -237,7 +241,7 @@ pub(crate) fn refresh_after(
 }
 
 fn interrupt_state(window_key: &str) -> (bool, Option<LeaveHook>) {
-    crate::media::mini_player::release_under(&mini_owner(window_key));
+    crate::media::volume::release_under(&mini_owner(window_key));
     let had = with_state(window_key, |s| {
         let had = s.pending.is_some() || s.shown.is_some() || s.leaving.is_some();
         s.pending = None;
@@ -305,7 +309,7 @@ pub fn interrupt(window_key: &str, window: &mut Window, cx: &mut App) {
 }
 
 pub fn dismiss(window_key: &str, window: &mut Window, cx: &mut App) {
-    crate::media::mini_player::release_under(&mini_owner(window_key));
+    crate::media::volume::release_under(&mini_owner(window_key));
     let key = window_key.to_owned();
     let now = crate::sidebar::motion_clock::now_in(cx);
     let still = crate::sidebar::motion_clock::still();
@@ -998,7 +1002,7 @@ fn card_for(c: &Chrome, tab: &Arc<Tab>) -> Option<AnyElement> {
         .then(|| crate::media::mini_player::hover_player(&surface, tab))
         .flatten();
     if mini.is_none() {
-        crate::media::mini_player::release_under(&mini_owner(key));
+        crate::media::volume::release_under(&mini_owner(key));
     }
     let own_surface = mini.or_else(|| crate::live::views::calendar_card(&surface, tab));
     let panel = card_container(

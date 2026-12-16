@@ -16,10 +16,10 @@ use ardia_state::{Action, DownloadId, NewTab, TabId};
 use ardia_theme::{ProfileColor, layout, tokens};
 use gpui::{
     App, BackdropAppearance, Bounds, Context, Corners, Modifiers, MouseButton, MouseDownEvent,
-    Pixels, TestAppContext, VisualTestContext, Window, point, px,
+    Pixels, TestAppContext, Window, point, px,
 };
 
-use super::support::{Browser, SteppedClock, handle_of};
+use super::support::{Browser, OpenWindow, SteppedClock, handle_of};
 use crate::UiHost;
 use crate::host_data::HostTopics;
 use crate::mock::HostCall;
@@ -150,7 +150,7 @@ impl H {
     }
 
     fn rect(&self, cx: &mut TestAppContext, sel: &'static str) -> Bounds<Pixels> {
-        self.bounds(cx, sel).expect(sel)
+        self.drawn(cx, sel)
     }
 
     fn has_call(&self, call: &HostCall) -> bool {
@@ -166,7 +166,7 @@ impl H {
     }
 
     fn read<R>(&self, cx: &mut TestAppContext, f: impl FnOnce(&BrowserWindowView, &App) -> R) -> R {
-        self.handle.read_with(cx, f).expect("open")
+        self.handle.read_view(cx, f)
     }
 
     fn update<R>(
@@ -174,7 +174,7 @@ impl H {
         cx: &mut TestAppContext,
         f: impl FnOnce(&mut BrowserWindowView, &mut Window, &mut Context<BrowserWindowView>) -> R,
     ) -> R {
-        let out = self.handle.update(cx, f).expect("open");
+        let out = self.handle.with_view(cx, f);
         cx.run_until_parked();
         out
     }
@@ -195,7 +195,7 @@ impl H {
     }
 
     fn activate(&self, cx: &mut TestAppContext, tab: &TabId) {
-        self.act(cx, Action::ActivateTab { tab: tab.clone() });
+        self.activate_tab(cx, tab);
     }
 
     fn set(&self, cx: &mut TestAppContext, key: &str, value: impl Into<serde_json::Value>) {
@@ -269,7 +269,7 @@ impl H {
 
     fn hover_divider(&self, cx: &mut TestAppContext) {
         let center = self.rect(cx, "clear-divider").center();
-        let mut visual = VisualTestContext::from_window(self.handle.into(), cx);
+        let mut visual = self.visual(cx);
         visual.simulate_mouse_move(center, None, Modifiers::none());
         visual.run_until_parked();
     }
@@ -381,13 +381,11 @@ fn move_native_tab_to_second_window(
         index: 0,
     };
     b.host.store().dispatch(mv).expect("moves");
-    let second_id = second
-        .update(cx, |v, w, cx| {
-            v.handle(Msg::Store(Action::ActivateTab { tab }), w, cx);
-            w.refresh();
-            w.window_handle().window_id()
-        })
-        .expect("open");
+    let second_id = second.with_view(cx, |v, w, cx| {
+        v.handle(Msg::Store(Action::ActivateTab { tab }), w, cx);
+        w.refresh();
+        w.window_handle().window_id()
+    });
     cx.run_until_parked();
     (b, second_id)
 }
@@ -549,13 +547,7 @@ fn copy_url_translates_page_clean_link_and_multiple_link_notices(cx: &mut TestAp
             .iter()
             .any(|t| t.message == "已拷贝不含跟踪参数的净化链接")
     );
-    b.act(
-        cx,
-        Action::SelectTabs {
-            window: b.window.clone(),
-            tabs: vec![first, other],
-        },
-    );
+    b.select_tabs(cx, vec![first, other]);
     b.keys(cx, "cmd-shift-c");
     assert!(b.toasts().iter().any(|t| t.message == "已拷贝 2 个链接"));
 }
@@ -571,9 +563,9 @@ fn rebound_copy_url_follows_the_highlight_to_an_open_tab(cx: &mut TestAppContext
     b.keys(cx, "cmd-l");
     b.typed(cx, "github");
     b.keys(cx, "cmd-shift-e");
-    assert_eq!(copied_text(cx).as_deref(), Some("https://github.com/"));
-    b.keys_all(cx, "down cmd-shift-e");
     assert_eq!(copied_text(cx).as_deref(), Some(ARDIA_GH));
+    b.keys_all(cx, "down cmd-shift-e");
+    assert_eq!(copied_text(cx).as_deref(), Some("https://github.com/"));
     assert_eq!(b.panel_sel(cx), 1);
     assert_eq!(b.active(), first);
 }
@@ -782,6 +774,32 @@ fn the_copy_url_hint_speaks_the_chosen_language(cx: &mut TestAppContext) {
     .expect("a hint");
     assert_eq!(hint.message, "更快拷贝链接，请按");
     assert_eq!(hinted_keys(&hint), Some(keys.as_str()));
+}
+
+#[gpui::test]
+fn the_copy_url_hint_gives_way_to_a_plain_confirmation_after_a_few_copies(cx: &mut TestAppContext) {
+    let b = H::open(cx);
+    for shown in 1..=crate::popovers::copy_url_feedback::HINT_LIMIT {
+        b.keys(cx, "cmd-l");
+        b.keys(cx, "cmd-c");
+        close_bar(&b, cx);
+        assert_eq!(
+            b.state().settings.copy_url_hints_shown,
+            shown,
+            "each hint is counted"
+        );
+    }
+    b.keys(cx, "cmd-l");
+    b.keys(cx, "cmd-c");
+    close_bar(&b, cx);
+    assert_eq!(
+        b.state().settings.copy_url_hints_shown,
+        crate::popovers::copy_url_feedback::HINT_LIMIT
+    );
+    let last = b.toasts().pop().expect("a confirmation");
+    assert_eq!(hinted_keys(&last), None, "the hint stops after the limit");
+    assert_eq!(last.message, "Copied URL");
+    assert_eq!(last.icon.as_deref(), Some(COPIED_ICON));
 }
 
 #[gpui::test]
@@ -1028,17 +1046,15 @@ fn command_s_hides_the_sidebar_and_the_edge_peeks_it_back(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn the_sidebar_peek_closes_two_hundred_ms_after_the_pointer_leaves(cx: &mut TestAppContext) {
+fn the_sidebar_peek_closes_as_soon_as_the_pointer_leaves(cx: &mut TestAppContext) {
     let b = H::open(cx);
     b.hide_sidebar(cx);
     b.edges(cx, &[false, true, false]);
     assert!(b.win().chrome.sidebar_peeking);
-    advance(cx, 150);
+    b.edges(cx, &[true]);
+    advance(cx, 250);
     assert!(b.win().chrome.sidebar_peeking);
-    b.edges(cx, &[true, false]);
-    advance(cx, 150);
-    assert!(b.win().chrome.sidebar_peeking);
-    advance(cx, 60);
+    b.edges(cx, &[false]);
     assert!(!b.win().chrome.sidebar_peeking);
 }
 
@@ -1084,14 +1100,12 @@ fn a_calendar_alert_sits_beside_the_tile_then_in_the_page_corner_once_the_sideba
     });
     let page = browser.active();
     let calendar = browser.new_tab(cx, "https://calendar.google.com/calendar/u/0/r");
-    browser.act(
+    browser.pin_tabs(
         cx,
-        Action::PinTabs {
-            tabs: vec![calendar.clone()],
-            pin: Some(ardia_state::model::TabPin::TILE),
-        },
+        vec![calendar.clone()],
+        Some(ardia_state::model::TabPin::TILE),
     );
-    browser.act(cx, Action::ActivateTab { tab: page.clone() });
+    browser.activate_tab(cx, &page);
     assert_eq!(browser.active(), page);
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(
@@ -1100,11 +1114,11 @@ fn a_calendar_alert_sits_beside_the_tile_then_in_the_page_corner_once_the_sideba
     browser.redraw(cx);
     browser.redraw(cx);
 
-    let sidebar = browser.bounds(cx, "sidebar").expect("docked sidebar");
+    let sidebar = browser.drawn(cx, "sidebar");
     let tile_selector: &'static str =
         Box::leak(format!("tile:{}", calendar.as_str()).into_boxed_str());
-    let tile = browser.bounds(cx, tile_selector).expect("calendar tile");
-    let docked = browser.bounds(cx, "meeting-alert").expect("calendar alert");
+    let tile = browser.drawn(cx, tile_selector);
+    let docked = browser.drawn(cx, "meeting-alert");
     assert_eq!(
         docked.left() - sidebar.right(),
         px(crate::sidebar::hover_card::GAP)
@@ -1116,12 +1130,7 @@ fn a_calendar_alert_sits_beside_the_tile_then_in_the_page_corner_once_the_sideba
     );
 
     motion_clock::step_by_hand();
-    browser.act(
-        cx,
-        Action::ToggleSidebar {
-            window: browser.window.clone(),
-        },
-    );
+    browser.toggle_sidebar(cx);
     browser.redraw(cx);
     motion_clock::advance(std::time::Duration::from_secs(2));
     cx.executor()
@@ -1131,14 +1140,10 @@ fn a_calendar_alert_sits_beside_the_tile_then_in_the_page_corner_once_the_sideba
     motion_clock::run_freely();
     assert!(browser.bounds(cx, "sidebar").is_none());
 
-    let content = browser.bounds(cx, "content-card").expect("page card");
-    let alert = browser.bounds(cx, "meeting-alert").expect("calendar alert");
-    let close = browser
-        .bounds(cx, "meeting-alert-ignore")
-        .expect("ignore button");
-    let view = browser
-        .bounds(cx, "meeting-alert-view")
-        .expect("view event button");
+    let content = browser.drawn(cx, "content-card");
+    let alert = browser.drawn(cx, "meeting-alert");
+    let close = browser.drawn(cx, "meeting-alert-ignore");
+    let view = browser.drawn(cx, "meeting-alert-view");
     let edge = browser
         .bounds(cx, "caption-corner-plate")
         .map_or(content.top(), |plate| plate.bottom());
@@ -1181,9 +1186,9 @@ fn with_top_tabs_and_no_calendar_tile_the_alert_sits_below_the_toolbar_in_the_pa
     assert!(browser.bounds(cx, "tab-strip").is_some());
     assert!(browser.bounds(cx, "sidebar").is_none());
 
-    let content = browser.bounds(cx, "content-card").expect("page card");
-    let toolbar = browser.bounds(cx, "toolbar").expect("toolbar");
-    let alert = browser.bounds(cx, "meeting-alert").expect("calendar alert");
+    let content = browser.drawn(cx, "content-card");
+    let toolbar = browser.drawn(cx, "toolbar");
+    let alert = browser.drawn(cx, "meeting-alert");
     assert_eq!(alert.top() - toolbar.bottom(), px(8.));
     assert_eq!(content.right() - alert.right(), px(8.));
 }
@@ -1695,7 +1700,7 @@ fn control_arrows_step_profiles_and_double_click_empty_opens_tab(cx: &mut TestAp
     let b = H::open(cx);
     let before = b.tab_count();
     let position = b.rect(cx, "sidebar-empty").center();
-    let mut visual = VisualTestContext::from_window(b.handle.into(), cx);
+    let mut visual = b.visual(cx);
     visual.simulate_click(position, Modifiers::none());
     visual.simulate_event(MouseDownEvent {
         button: MouseButton::Left,
@@ -1811,7 +1816,7 @@ fn the_rename_field_takes_option_backspace_and_line_deletes(cx: &mut TestAppCont
 fn closing_with_a_download_in_flight_asks_first(cx: &mut TestAppContext) {
     let b = H::open(cx);
     b.add_download(cx, "d-2", "big.iso", "", "");
-    let mut visual = VisualTestContext::from_window(b.handle.into(), cx);
+    let mut visual = b.visual(cx);
     assert!(!visual.simulate_close(), "red button waits");
     visual.run_until_parked();
     let close = HostCall::CloseWindow(b.window.clone());

@@ -14,7 +14,9 @@ use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::{keyboard_focus, presses_focused_button};
 use crate::primitives::icons::{Icon, icon};
 use crate::scale::px;
+use crate::sidebar::header::window_menu;
 use crate::window::chrome::Chrome;
+use crate::window::place_at::PlaceAt;
 
 pub const BUTTON: f32 = 16.0;
 pub const PITCH: f32 = 18.0;
@@ -772,11 +774,7 @@ pub fn inked_caption_button(
             .child(
                 div()
                     .id("caption-close-glyph-lit")
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                    .centred_overlay()
                     .opacity(0.0)
                     .group_hover(group, |style| style.opacity(1.0))
                     .group_active(group, |style| style.opacity(1.0))
@@ -1114,11 +1112,7 @@ pub fn corner_captions(
         let radius = rect.h / 2.0;
         div()
             .debug_selector(|| "caption-corner-plate".into())
-            .absolute()
-            .left(px(rect.x))
-            .top(px(rect.y))
-            .w(px(rect.w))
-            .h(px(rect.h))
+            .place_at(rect)
             .rounded(px(radius))
             .bg(c.p.card)
             .occlude()
@@ -1156,6 +1150,7 @@ pub fn corner_captions(
             let center = [m.button / 2.0 + index as f32 * m.pitch, m.height / 2.0];
             if control == Control::Menu {
                 menu_element(c.emit, c.p, menu_look, center, [left, top], window, cx)
+                    .into_any_element()
             } else {
                 inked_caption_button(control, center, ink, m, closes_the_browser_window(c))
             }
@@ -1209,7 +1204,10 @@ fn menu_control(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let titlebar = c.layout.sidebar.is_some() && c.layout.peek.is_none();
     menu_element(c.emit, c.p, MenuLook::of(m), center, origin, window, cx)
+        .when(titlebar, window_menu::guard)
+        .into_any_element()
 }
 
 fn menu_element(
@@ -1220,7 +1218,7 @@ fn menu_element(
     origin: [f32; 2],
     window: &mut Window,
     cx: &mut App,
-) -> AnyElement {
+) -> gpui::Stateful<gpui::Div> {
     let id: gpui::ElementId = "app-menu-key".into();
     let focus = keyboard_focus(&id, true, window, cx);
     let opens = emit.clone();
@@ -1236,9 +1234,7 @@ fn menu_element(
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             if presses_focused_button(&event.keystroke) {
                 cx.stop_propagation();
-                let anchor = drawn.get().map_or(laid_out, |bounds| {
-                    gpui::point(bounds.left(), bounds.bottom())
-                });
+                let anchor = drawn.get().map_or(laid_out, |b| b.bottom_left());
                 opens.send(Msg::Menu(Some((MenuTarget::App, anchor))), window, cx);
             }
         })
@@ -1261,11 +1257,11 @@ fn menu_element(
             look.radius,
             look.glyph,
         ))
-        .into_any_element()
 }
 
 #[derive(IntoElement)]
 pub struct HeaderMenu {
+    pub docked: bool,
     pub emit: crate::msg::Emit,
     pub p: Palette,
     pub look: MenuLook,
@@ -1284,6 +1280,7 @@ impl RenderOnce for HeaderMenu {
             window,
             cx,
         )
+        .when(self.docked, window_menu::guard)
     }
 }
 
@@ -1423,14 +1420,8 @@ fn draw_controls(
         .map(|(index, control)| {
             let center = control_center(first, index, frame);
             if control == Control::Menu {
-                menu_control(
-                    c,
-                    caption_metrics_of(platform()),
-                    center,
-                    origin,
-                    window,
-                    cx,
-                )
+                let m = caption_metrics_of(platform());
+                menu_control(c, m, center, origin, window, cx)
             } else {
                 caption_button(control, center, c.p, closes_the_browser_window(c))
             }
@@ -1652,21 +1643,15 @@ mod tests {
         draws(&[B::Maximize], &[], true, &[Restore], &[]);
     }
 
-    struct Expected {
-        spot: &'static [Control],
-        row_end: &'static [Control],
-        corner: &'static [Control],
-    }
-
     fn placed(spot: Spot) -> Placement {
         placement(Platform::Linux, spot, false, WindowFrame::OWN)
     }
 
-    fn assert_placed(case: &str, spot: Spot, expected: Expected) {
+    fn assert_placed(case: &str, spot: Spot, [lead, row_end, corner]: [&[Control]; 3]) {
         let got = placed(spot);
-        assert_eq!(got.spot, expected.spot, "{case} {spot:?}: leading spot");
-        assert_eq!(got.row_end, expected.row_end, "{case} {spot:?}: row end");
-        assert_eq!(got.corner, expected.corner, "{case} {spot:?}: corner");
+        assert_eq!(got.spot, lead, "{case} {spot:?}: leading spot");
+        assert_eq!(got.row_end, row_end, "{case} {spot:?}: row end");
+        assert_eq!(got.corner, corner, "{case} {spot:?}: corner");
     }
 
     #[test]
@@ -1677,45 +1662,17 @@ mod tests {
         set_style(WindowButtons::Native);
         set_desktop_layout(desktop(&[B::Close, B::Minimize], &[]));
         let case = "close,minimize:";
-        assert_placed(
-            case,
-            Spot::ArcSidebar,
-            Expected {
-                spot: &[Close, Minimize],
-                row_end: &[Menu],
-                corner: &[],
-            },
-        );
+        assert_placed(case, Spot::ArcSidebar, [&[Close, Minimize], &[Menu], &[]]);
         assert!(placed(Spot::ArcSidebar).caption_row);
         for spot in [Spot::DiaSidebar, Spot::Strip] {
-            assert_placed(
-                case,
-                spot,
-                Expected {
-                    spot: &[Close, Minimize],
-                    row_end: &[],
-                    corner: &[Menu],
-                },
-            );
+            assert_placed(case, spot, [&[Close, Minimize], &[], &[Menu]]);
         }
         assert_placed(
             case,
             Spot::BareToolbar,
-            Expected {
-                spot: &[],
-                row_end: &[],
-                corner: &[Close, Minimize, Menu],
-            },
+            [&[], &[], &[Close, Minimize, Menu]],
         );
-        assert_placed(
-            case,
-            Spot::Bare,
-            Expected {
-                spot: &[],
-                row_end: &[],
-                corner: &[Close, Minimize],
-            },
-        );
+        assert_placed(case, Spot::Bare, [&[], &[], &[Close, Minimize]]);
         for spot in EVERY_SPOT {
             assert!(!placed(spot).header_menu, "{spot:?}: the … is drawn");
         }
@@ -1741,32 +1698,12 @@ mod tests {
         assert_placed(
             case,
             Spot::ArcSidebar,
-            Expected {
-                spot: &[Menu, Close, Maximize, Minimize],
-                row_end: &[],
-                corner: &[],
-            },
+            [&[Menu, Close, Maximize, Minimize], &[], &[]],
         );
         for spot in [Spot::DiaSidebar, Spot::Strip, Spot::BareToolbar] {
-            assert_placed(
-                case,
-                spot,
-                Expected {
-                    spot: &[],
-                    row_end: &[],
-                    corner: &[Menu, Close, Maximize, Minimize],
-                },
-            );
+            assert_placed(case, spot, [&[], &[], &[Menu, Close, Maximize, Minimize]]);
         }
-        assert_placed(
-            case,
-            Spot::Bare,
-            Expected {
-                spot: &[],
-                row_end: &[],
-                corner: &[Close, Maximize, Minimize],
-            },
-        );
+        assert_placed(case, Spot::Bare, [&[], &[], &[Close, Maximize, Minimize]]);
         assert_eq!(
             placement(Platform::Linux, Spot::Bare, true, WindowFrame::OWN).corner,
             vec![Close, Restore, Minimize]
@@ -1784,41 +1721,17 @@ mod tests {
         assert_placed(
             case,
             Spot::ArcSidebar,
-            Expected {
-                spot: &[Close],
-                row_end: &[Menu, Minimize, Maximize],
-                corner: &[],
-            },
+            [&[Close], &[Menu, Minimize, Maximize], &[]],
         );
         for spot in [Spot::DiaSidebar, Spot::Strip] {
-            assert_placed(
-                case,
-                spot,
-                Expected {
-                    spot: &[Close],
-                    row_end: &[],
-                    corner: &[Menu, Minimize, Maximize],
-                },
-            );
+            assert_placed(case, spot, [&[Close], &[], &[Menu, Minimize, Maximize]]);
         }
         assert_placed(
             case,
             Spot::BareToolbar,
-            Expected {
-                spot: &[],
-                row_end: &[],
-                corner: &[Close, Menu, Minimize, Maximize],
-            },
+            [&[], &[], &[Close, Menu, Minimize, Maximize]],
         );
-        assert_placed(
-            case,
-            Spot::Bare,
-            Expected {
-                spot: &[],
-                row_end: &[],
-                corner: &[Close, Minimize, Maximize],
-            },
-        );
+        assert_placed(case, Spot::Bare, [&[], &[], &[Close, Minimize, Maximize]]);
         for spot in EVERY_SPOT {
             assert_eq!(
                 placement(Platform::Linux, spot, false, WindowFrame::own(true)),
@@ -2409,24 +2322,7 @@ mod tests {
     }
 
     fn input_of(kind: ardia_state::model::EffectiveLayout) -> crate::window::layout::LayoutInput {
-        crate::window::layout::LayoutInput {
-            width: 1200.0,
-            height: 800.0,
-            layout: kind,
-            inset: 9.0,
-            sidebar_width: 236.0,
-            trailing: false,
-            dock: 0.0,
-            peek: 0.0,
-            compact: false,
-            full_screen: false,
-            titled_by_desktop: false,
-            page_full_screen: false,
-            has_sidebar: true,
-            field_hidden: false,
-            window_radius: crate::window::layout::WINDOW_CORNER_RADIUS,
-            window_edge_radius: crate::window::layout::WINDOW_CORNER_RADIUS,
-        }
+        crate::window::layout::LayoutInput::for_tests(kind)
     }
 
     #[test]

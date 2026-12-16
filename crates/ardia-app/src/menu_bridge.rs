@@ -840,7 +840,6 @@ impl AppCoordinator {
                 }
                 ran
             }
-            BridgeCommand::App(Command::PlaybackSpeed) if !untargeted => self.step_speed(tab, arg),
             BridgeCommand::App(Command::Downloads) => {
                 self.toggle_popover(need_window()?, Popover::Downloads)
             }
@@ -1057,8 +1056,7 @@ impl AppCoordinator {
     }
 
     pub fn check_for_updates_now(&self) {
-        let (scratch, background) = (self.config().scratch, self.config().background);
-        crate::updater::with(scratch, background, |updater| updater.check_now());
+        crate::updater::check_for_updates_from_menu(self);
     }
 
     fn open_in_tab(&self, url: &str) -> Result<(), String> {
@@ -1834,13 +1832,9 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn untitled_bookmarks_and_folders_keep_a_name_in_the_bookmarks_menu() {
-        let store = ardia_state::BrowserStore::in_memory(
-            BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(Default::default()),
-                1_795_000_000_000,
-            ),
-            ardia_state::ids::IdGen::with_launch("menu-untitled"),
-        );
+        let store = crate::test_fixtures::fresh_store(ardia_state::ids::IdGen::with_launch(
+            "menu-untitled",
+        ));
         let profile = ardia_state::ProfileId::new(&store.snapshot().settings.default_profile_id);
         store
             .dispatch(ardia_state::Action::AddBookmarkAt {
@@ -1873,11 +1867,7 @@ mod tests {
 
     #[test]
     fn check_for_updates_from_the_menu_reaches_the_updater() {
-        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
-            BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(Default::default()),
-                1_795_000_000_000,
-            ),
+        let store = std::sync::Arc::new(crate::test_fixtures::fresh_store(
             ardia_state::ids::IdGen::with_launch("menu-updates"),
         ));
         let engine: std::sync::Arc<dyn ardia_engine::BrowserEngine> =
@@ -1899,11 +1889,7 @@ mod tests {
 
     #[test]
     fn menu_zoom_runs_in_the_window_so_the_zoom_bubble_shows() {
-        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
-            BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(Default::default()),
-                1_795_000_000_000,
-            ),
+        let store = std::sync::Arc::new(crate::test_fixtures::fresh_store(
             ardia_state::ids::IdGen::with_launch("menu-zoom"),
         ));
         let engine: std::sync::Arc<dyn ardia_engine::BrowserEngine> =
@@ -2097,11 +2083,7 @@ mod tests {
     }
 
     fn routed_app() -> std::sync::Arc<crate::AppCoordinator> {
-        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
-            BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(Default::default()),
-                1_795_000_000_000,
-            ),
+        let store = std::sync::Arc::new(crate::test_fixtures::fresh_store(
             ardia_state::ids::IdGen::with_launch("menu-routes"),
         ));
         let engine: std::sync::Arc<dyn ardia_engine::BrowserEngine> =

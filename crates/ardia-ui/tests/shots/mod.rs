@@ -338,6 +338,7 @@ pub fn main() {
             copy_url::film_the_copy_url_hint_arriving,
         ),
         ("tab-speakers", tab_status::shoot_tab_speakers),
+        ("nested-fold", tab_motion::film_nested_fold),
         (
             "share-native-picker",
             site_controls::shoot_the_share_sheet_with_and_without_the_native_picker,
@@ -345,6 +346,11 @@ pub fn main() {
         (
             "settings-auto-hide",
             settings::shoot_the_auto_hide_tabs_row_in_settings,
+        ),
+        #[cfg(target_os = "macos")]
+        (
+            "settings-open-links-in-apps",
+            settings::shoot_the_open_links_in_apps_row_in_settings,
         ),
         (
             "settings-save-passwords",

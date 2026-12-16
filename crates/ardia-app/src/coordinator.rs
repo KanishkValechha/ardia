@@ -1,6 +1,5 @@
 use std::cell::RefCell;
-use std::collections::VecDeque;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -110,10 +109,6 @@ struct DownloadQuitHold {
 }
 
 static QUIT_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
-
-pub(crate) fn quit_question_tag(attempt: u64) -> String {
-    format!("quit-question-{attempt}")
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HostedWindow {
@@ -436,6 +431,7 @@ pub struct Bridge {
     pub profile_keys: HashMap<ProfileId, String>,
     pub profile_paths: HashMap<ProfileId, String>,
     pub profile_waits: HashMap<ProfileId, u64>,
+    pub(crate) profile_load_waiters: HashMap<ProfileId, Vec<crate::installed_apps::Deferred>>,
     pub next_profile_wait: u64,
     pub profile_generations: HashMap<ProfileId, u64>,
     pub stale_profile_recoveries: HashMap<ProfileId, u32>,
@@ -448,11 +444,12 @@ pub struct Bridge {
     pub(crate) stray_rewrites: HashMap<EngineTabId, crate::new_tab_links::StrayRewrite>,
     pub(crate) link_notes: HashMap<EngineTabId, crate::link_clicks::LinkNotes>,
     pub(crate) app_link_tabs: crate::app_link_tabs::AppLinkTabs,
-    pub(crate) link_clicks: HashMap<EngineTabId, bool>,
+    pub(crate) link_clicks: HashMap<EngineTabId, crate::link_clicks::LinkClick>,
     pub(crate) link_waits: HashSet<EngineTabId>,
     pub(crate) adopting_offers: HashSet<EngineTabId>,
     pub(crate) new_tab_offers: HashSet<EngineTabId>,
     pub(crate) link_keys_applied: Option<(&'static str, &'static str)>,
+    pub(crate) search_settings_sent: Option<Arc<ardia_state::settings::Settings>>,
     pub(crate) adaptive_dark_sent: Option<crate::adaptive_dark::Plan>,
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
     pub(crate) page_notes: crate::page_notifications::Book,
@@ -1332,6 +1329,7 @@ impl AppCoordinator {
 
     pub(crate) fn theme_stale(&self) {
         self.theme_bell.ring();
+        self.sync_app_icon_on_stale(self.side.is_owner());
     }
 
     pub fn set_waker(&self, waker: impl Fn() + Send + Sync + 'static) {
@@ -1472,10 +1470,6 @@ impl AppCoordinator {
         self.menu_revision.load(Ordering::Acquire)
     }
 
-    pub fn reconcile_runs(&self) -> u64 {
-        self.reconcile_runs.load(Ordering::Relaxed)
-    }
-
     pub(crate) fn note_menu_change(&self) {
         self.menu_revision.fetch_add(1, Ordering::AcqRel);
     }
@@ -1546,25 +1540,21 @@ impl AppCoordinator {
         {
             self.post(|coordinator| coordinator.report_cli_active_tab());
         }
-        if update.changes.topics.intersects(Topics::SETTINGS) {
+        let topics = update.changes.topics;
+        if topics.intersects(Topics::SETTINGS) {
             self.post(|coordinator| coordinator.sync_control_server());
             self.post(|coordinator| coordinator.note_lifecycle_settings());
             let hides = update.state.settings.hide_toolbar_while_scrolling;
             self.post(move |coordinator| coordinator.sync_page_scroll_direction(hides));
         }
-        if update
-            .changes
-            .topics
-            .intersects(Topics::SETTINGS | Topics::PROFILES)
-        {
+        if topics.intersects(Topics::SETTINGS | Topics::PROFILES) {
             self.post(|coordinator| coordinator.sync_user_scripts());
         }
-        if update.changes.topics.intersects(Topics::BOOKMARKS)
-            && self.bookmarks_need_push(&update.state)
-        {
+        self.sync_app_icon_on_update(topics);
+        if topics.intersects(Topics::BOOKMARKS) && self.bookmarks_need_push(&update.state) {
             self.post(|coordinator| coordinator.push_engine_bookmarks());
         }
-        if update.changes.topics.intersects(Topics::TABS) {
+        if topics.intersects(Topics::TABS) {
             self.note_tabs_for_file_arms(&update.state);
             self.end_closed_handoffs();
         }
@@ -1606,7 +1596,7 @@ impl AppCoordinator {
                 }
             });
         }
-        self.after_first_windows(|_| crate::app_icon_choice::restore());
+        self.after_first_windows(AppCoordinator::restore_app_icon);
         crate::system_probe::prewarm_login_item();
         let launch_consent = crate::counted::token();
         crate::system_probe::prewarm_default_browser_then(move |is_default| {
@@ -4391,10 +4381,12 @@ impl UiHost for AppCoordinator {
 
     fn prompt_in_window(
         &self,
-        window: WindowId,
+        window_id: WindowId,
         prompt: ardia_ui::TextPrompt,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
     ) -> Option<futures::channel::oneshot::Receiver<Option<String>>> {
-        Some(self.prompt_in(&window, prompt))
+        Some(self.prompt_in(&window_id, prompt, window, cx))
     }
 
     fn arc_themes(&self) -> futures::channel::oneshot::Receiver<Vec<ardia_ui::ArcThemeChoice>> {
@@ -5435,13 +5427,7 @@ mod tests {
         launch: &str,
         config: CoordinatorConfig,
     ) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
-        let store = Arc::new(BrowserStore::in_memory(
-            ardia_state::BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(
-                    ardia_state::persistence::session::LoadOptions::default(),
-                ),
-                1_795_000_000_000,
-            ),
+        let store = Arc::new(crate::test_fixtures::fresh_store(
             ardia_state::ids::IdGen::with_launch(launch),
         ));
         let mock = Arc::new(MockBrowserEngine::started());

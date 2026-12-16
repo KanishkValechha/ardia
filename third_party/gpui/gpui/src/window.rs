@@ -2601,6 +2601,7 @@ pub struct Window {
     touch_prediction_enabled: bool,
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
+    drag_outlived_activation: Option<EntityId>,
     pub(crate) refreshing: bool,
     pub(crate) view_cache_disabled: usize,
     force_render_epoch: u64,
@@ -3674,6 +3675,7 @@ impl Window {
                         window.active.set(active);
                         window.modifiers = window.platform_window.modifiers();
                         window.capslock = window.platform_window.capslock();
+                        window.hand_drag_to_platform_on_activation_change(active, cx);
                         window
                             .activation_observers
                             .clone()
@@ -3965,6 +3967,7 @@ impl Window {
             touch_prediction_enabled: true,
             long_press_timer: None,
             long_press_capture: None,
+            drag_outlived_activation: None,
             refreshing: false,
             view_cache_disabled: 0,
             force_render_epoch: 0,
@@ -5520,17 +5523,34 @@ impl Window {
     pub fn is_action_available(&self, action: &dyn Action, cx: &App) -> bool {
         let node_id =
             self.focus_node_id_in_rendered_frame(self.focused(cx).map(|handle| handle.id));
-        self.rendered_frame
-            .dispatch_tree
-            .is_action_available(action, node_id)
+        self.is_action_available_on_node(action, node_id, cx)
     }
 
     /// Determine whether the given action is available along the dispatch path to the given focus_handle.
-    pub fn is_action_available_in(&self, action: &dyn Action, focus_handle: &FocusHandle) -> bool {
-        let node_id = self.focus_node_id_in_rendered_frame(Some(focus_handle.id));
+    pub fn is_action_available_in(
+        &self,
+        action: &dyn Action,
+        focus_handle: &FocusHandle,
+        cx: &App,
+    ) -> bool {
+        self.rendered_frame
+            .dispatch_tree
+            .focusable_node_id(focus_handle.id)
+            .is_some_and(|node_id| self.is_action_available_on_node(action, node_id, cx))
+    }
+
+    fn is_action_available_on_node(
+        &self,
+        action: &dyn Action,
+        node_id: DispatchNodeId,
+        cx: &App,
+    ) -> bool {
         self.rendered_frame
             .dispatch_tree
             .is_action_available(action, node_id)
+            || cx
+                .global_action_listeners
+                .contains_key(&action.as_any().type_id())
     }
 
     /// The position of the mouse relative to the window.
@@ -10035,6 +10055,7 @@ impl Window {
                             cursor_style: None,
                             external_payload_source: None,
                             external_payload_over_native_views: false,
+                            source_window: None,
                         });
                     }
                     PlatformInput::MouseMove(MouseMoveEvent {
@@ -10189,6 +10210,31 @@ impl Window {
         self.offer_drag_to_platform_at(position, cx);
     }
 
+    fn hand_drag_to_platform_on_activation_change(&mut self, active: bool, cx: &mut App) {
+        let source_window = self.handle.window_id();
+        if active {
+            let owns_active_drag = cx
+                .active_drag
+                .as_ref()
+                .is_some_and(|drag| drag.source_window == Some(source_window));
+            if !owns_active_drag {
+                self.drag_outlived_activation = None;
+            } else if !self.platform_window.primary_mouse_button_held() {
+                self.drag_outlived_activation = None;
+                cx.stop_active_drag(self);
+            }
+            return;
+        }
+        self.drag_outlived_activation = None;
+        let Some(drag) = cx.active_drag.as_ref().filter(|drag| {
+            drag.external_payload_source.is_some() && drag.source_window == Some(source_window)
+        }) else {
+            return;
+        };
+        self.drag_outlived_activation = Some(drag.view.entity_id());
+        self.offer_active_drag_to_platform(cx);
+    }
+
     fn offer_drag_to_platform_at(&mut self, position: Point<Pixels>, cx: &mut App) {
         let Some(drag) = cx
             .active_drag
@@ -10198,10 +10244,18 @@ impl Window {
             return;
         };
         let leaves_over_native_views = drag.external_payload_over_native_views;
+        let outlived_activation = self.drag_outlived_activation == Some(drag.view.entity_id());
+        let leaves_anywhere = outlived_activation && !self.active.get();
         if !self.platform_window.can_start_external_drag() {
             return;
         }
-        if Bounds::new(Point::default(), self.viewport_size).contains(&position)
+        if outlived_activation && !self.platform_window.primary_mouse_button_held() {
+            self.drag_outlived_activation = None;
+            cx.stop_active_drag(self);
+            return;
+        }
+        if !leaves_anywhere
+            && Bounds::new(Point::default(), self.viewport_size).contains(&position)
             && !(leaves_over_native_views && self.hit_test_native_view(position).is_some())
         {
             return;
@@ -10216,12 +10270,20 @@ impl Window {
         let Some(payload) = payload_source(self, cx) else {
             if leaves_over_native_views && let Some(drag) = cx.active_drag.as_mut() {
                 drag.external_payload_source = Some(payload_source);
+            } else if leaves_anywhere {
+                self.drag_outlived_activation = None;
+                cx.stop_active_drag(self);
             }
             return;
         };
-        if self.platform_window.start_external_drag(&payload)
-            && cx.hand_active_drag_to_platform(self.handle.window_id())
-        {
+        if !self.platform_window.start_external_drag(&payload) {
+            if leaves_anywhere {
+                self.drag_outlived_activation = None;
+                cx.stop_active_drag(self);
+            }
+            return;
+        }
+        if cx.hand_active_drag_to_platform(self.handle.window_id()) {
             self.refresh();
         }
     }
@@ -11211,6 +11273,18 @@ impl Window {
         let (sender, receiver) = oneshot::channel();
         let handle = PromptHandle::new(sender);
         let handle = (prompt_builder)(level, message, detail, answers, handle, self, cx);
+        self.prompt = Some(handle);
+        receiver
+    }
+
+    #[allow(missing_docs)]
+    pub fn prompt_with_view<V: Prompt + Render>(
+        &mut self,
+        view: Entity<V>,
+        cx: &mut App,
+    ) -> oneshot::Receiver<usize> {
+        let (sender, receiver) = oneshot::channel();
+        let handle = PromptHandle::new(sender).with_view(view, self, cx);
         self.prompt = Some(handle);
         receiver
     }
@@ -16037,6 +16111,66 @@ mod tests {
                     this.action_count += 1;
                 }))
         }
+    }
+
+    #[gpui::test]
+    fn test_action_availability_includes_global_listeners(cx: &mut TestAppContext) {
+        actions!(window_test, [GlobalListenerAction]);
+
+        let window = cx.add_window(|_, cx| StandaloneModifierView {
+            focus_handle: cx.focus_handle(),
+            action_count: 0,
+        });
+        window
+            .update(cx, |view, window, cx| window.focus(&view.focus_handle, cx))
+            .expect("window exists");
+        cx.run_until_parked();
+
+        let assert_available = |expected: bool, cx: &mut TestAppContext| {
+            window
+                .update(cx, |view, window, cx| {
+                    assert_eq!(
+                        window.is_action_available(&GlobalListenerAction, cx),
+                        expected
+                    );
+                    assert_eq!(
+                        window.is_action_available_in(
+                            &GlobalListenerAction,
+                            &view.focus_handle,
+                            cx
+                        ),
+                        expected
+                    );
+                })
+                .expect("window exists");
+        };
+        assert_available(false, cx);
+
+        let handled = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| {
+            let handled = handled.clone();
+            cx.on_action(move |_: &GlobalListenerAction, _| handled.set(handled.get() + 1));
+        });
+        assert_available(true, cx);
+
+        let unrendered_handle = cx.update(|cx| cx.focus_handle());
+        window
+            .update(cx, |_, window, cx| {
+                assert!(!window.is_action_available_in(
+                    &GlobalListenerAction,
+                    &unrendered_handle,
+                    cx
+                ));
+            })
+            .expect("window exists");
+
+        window
+            .update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(GlobalListenerAction), cx)
+            })
+            .expect("window exists");
+        cx.run_until_parked();
+        assert_eq!(handled.get(), 1);
     }
 
     #[gpui::test]

@@ -20,6 +20,7 @@ use crate::sidebar::model::{Sections, shared_sections_for};
 use crate::window::chrome::{Chrome, ChromeUi};
 use crate::window::layout::{ChromeLayout, Rect};
 use crate::window::parts::PaneParts;
+use crate::window::place_at::PlaceAt;
 
 pub struct ChromeProps {
     state: Arc<BrowserState>,
@@ -511,13 +512,15 @@ pub fn draw_sidebar(
     c: &Chrome,
     spec: &SidebarSpec,
     window: &mut Window,
-    _: &mut App,
+    cx: &mut App,
 ) -> AnyElement {
-    if c.layout.sidebar.is_some() {
-        crate::sidebar::docked_sidebar(c, window, spec.rect)
-    } else {
-        crate::sidebar::sidebar_body(c, window)
-    }
+    crate::sidebar::group_list::motion::with_folds(window, cx, |window| {
+        if c.layout.sidebar.is_some() {
+            crate::sidebar::docked_sidebar(c, window, spec.rect)
+        } else {
+            crate::sidebar::sidebar_body(c, window)
+        }
+    })
 }
 
 #[derive(Clone, PartialEq)]
@@ -559,11 +562,7 @@ pub fn draw_card(c: &Chrome, spec: &CardSpec, window: &mut Window, cx: &mut App)
     div()
         .id("content-card")
         .debug_selector(|| "content-card".into())
-        .absolute()
-        .left(px(card.x))
-        .top(px(card.y))
-        .w(px(card.w))
-        .h(px(card.h))
+        .place_at(card)
         .rounded(px(c.layout.frame.radius))
         .map(|this| crate::content::split_view::card_fill(this, c, card, c.p.card))
         .when(toolbar_row > 0.0 && !spec.collapsed_toolbar, |this| {

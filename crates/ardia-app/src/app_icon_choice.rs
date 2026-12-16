@@ -2,6 +2,10 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::app_icon_theme::{
+    active_theme_bits, active_theme_preview_png, downscale_png, shrink_premultiplied,
+};
+
 pub const DEFAULTS_KEY: &str = "ACAppIcon";
 
 pub const PREVIEW_PIXELS: isize = 112;
@@ -116,62 +120,37 @@ pub const VARIANTS: [Variant; 14] = [
     },
 ];
 
-pub fn known(id: &str) -> bool {
-    VARIANTS.iter().any(|variant| variant.id == id)
-}
-
 pub fn checked(saved: Option<&str>) -> &'static str {
     saved
         .and_then(|id| VARIANTS.iter().find(|variant| variant.id == id))
         .map_or("default", |variant| variant.id)
 }
 
-fn previews() -> &'static Mutex<HashMap<&'static str, Arc<gpui::Image>>> {
-    static PREVIEWS: OnceLock<Mutex<HashMap<&'static str, Arc<gpui::Image>>>> = OnceLock::new();
+type PreviewKey = (&'static str, u64);
+
+fn previews() -> &'static Mutex<HashMap<PreviewKey, Arc<gpui::Image>>> {
+    static PREVIEWS: OnceLock<Mutex<HashMap<PreviewKey, Arc<gpui::Image>>>> = OnceLock::new();
     PREVIEWS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub fn shrink_premultiplied(image: &image::RgbaImage, pixels: u32) -> image::RgbaImage {
-    if image.width() == pixels && image.height() == pixels {
-        return image.clone();
+pub(crate) fn clear_default_preview() {
+    if let Ok(mut cache) = previews().lock() {
+        cache.retain(|(id, _), _| *id != "default");
     }
-    let mut premultiplied = image.clone();
-    for pixel in premultiplied.pixels_mut() {
-        let alpha = u32::from(pixel[3]);
-        for channel in &mut pixel.0[..3] {
-            *channel = ((u32::from(*channel) * alpha + 127) / 255) as u8;
-        }
-    }
-    let mut shrunk = image::imageops::resize(
-        &premultiplied,
-        pixels,
-        pixels,
-        image::imageops::FilterType::Triangle,
-    );
-    for pixel in shrunk.pixels_mut() {
-        let alpha = u32::from(pixel[3]);
-        if alpha == 0 {
-            pixel.0 = [0; 4];
-            continue;
-        }
-        for channel in &mut pixel.0[..3] {
-            *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
-        }
-    }
-    shrunk
 }
 
-fn downscale_png(bytes: &[u8], pixels: u32) -> Option<Vec<u8>> {
-    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-    use image::{ColorType, ImageEncoder};
+pub(crate) fn platform_icon_theme() -> Option<String> {
+    platform::icon_theme()
+}
 
-    let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
-    let resized = shrink_premultiplied(&decoded.to_rgba8(), pixels);
-    let mut out = Vec::new();
-    PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Adaptive)
-        .write_image(resized.as_raw(), pixels, pixels, ColorType::Rgba8.into())
-        .ok()?;
-    Some(out)
+pub(crate) fn platform_bundle_icon_name() -> Option<String> {
+    platform::bundle_icon_name()
+}
+
+pub(crate) fn show_default() {
+    if shown() == "default" {
+        platform::show("default");
+    }
 }
 
 pub const TASKBAR_ICON_SIDES: [u32; 7] = [16, 20, 24, 32, 48, 64, 256];
@@ -198,23 +177,26 @@ pub fn taskbar_ico(id: &str) -> Option<Vec<u8>> {
 
 pub fn preview(id: &str) -> Option<Arc<gpui::Image>> {
     let variant = VARIANTS.iter().find(|variant| variant.id == id)?;
+    let key = (
+        variant.id,
+        variant.artwork.map_or_else(active_theme_bits, |_| 0),
+    );
     if let Ok(cache) = previews().lock()
-        && let Some(found) = cache.get(variant.id)
+        && let Some(found) = cache.get(&key)
     {
         return Some(Arc::clone(found));
     }
     let side = PREVIEW_PIXELS as u32;
     let bytes = match variant.artwork {
         Some(bytes) => downscale_png(bytes, side).unwrap_or_else(|| bytes.to_vec()),
-        None => platform::bundle_icon_png()
+        None => active_theme_preview_png(side)
+            .or_else(platform::bundle_icon_png)
             .or_else(|| downscale_png(DEFAULT_ARTWORK, side))
             .unwrap_or_else(|| DEFAULT_ARTWORK.to_vec()),
     };
     let image = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes));
     if let Ok(mut cache) = previews().lock() {
-        let entry = cache
-            .entry(variant.id)
-            .or_insert_with(|| Arc::clone(&image));
+        let entry = cache.entry(key).or_insert_with(|| Arc::clone(&image));
         return Some(Arc::clone(entry));
     }
     Some(image)
@@ -371,6 +353,7 @@ pub fn restore() {
 
 pub fn restyle() {
     ardia_telemetry::counts::count("app_icon_restyles");
+    clear_default_preview();
     platform::apply(shown(), None);
 }
 
@@ -500,14 +483,20 @@ mod platform {
         (path.extension().is_some_and(|ext| ext == "app")).then_some(path)
     }
 
+    const DOCK_ICON_PIXELS: u32 = 512;
+
+    fn image_from_png(bytes: &[u8]) -> Option<Retained<AnyObject>> {
+        let data = NSData::with_bytes(bytes);
+        let alloc: objc2::rc::Allocated<AnyObject> = unsafe { msg_send![class!(NSImage), alloc] };
+        unsafe { msg_send![alloc, initWithData: &*data] }
+    }
+
     fn image_of(id: &str) -> Option<Retained<AnyObject>> {
         let bytes = VARIANTS
             .iter()
             .find(|variant| variant.id == id)
             .and_then(|variant| variant.artwork)?;
-        let data = NSData::with_bytes(bytes);
-        let alloc: objc2::rc::Allocated<AnyObject> = unsafe { msg_send![class!(NSImage), alloc] };
-        unsafe { msg_send![alloc, initWithData: &*data] }
+        image_from_png(bytes)
     }
 
     fn resource_icon() -> Option<Retained<AnyObject>> {
@@ -570,6 +559,9 @@ mod platform {
     }
 
     fn set_app_icon(image: Option<&AnyObject>) {
+        if objc2::MainThreadMarker::new().is_none() {
+            return;
+        }
         let Some(app) = app() else {
             return;
         };
@@ -1016,8 +1008,19 @@ mod platform {
         LAUNCH_ICON.note_shown(id);
         match (id, LAUNCH_ICON.for_default()) {
             ("default", DefaultDock::LeaveUsersIcon) => {}
-            ("default", DefaultDock::Reset) => set_app_icon(None),
-            ("default", DefaultDock::BundleArtwork) => set_app_icon(resource_icon().as_deref()),
+            ("default", default_dock) => {
+                if let Some(bytes) = crate::app_icon_theme::theme_override_png(DOCK_ICON_PIXELS)
+                    && let Some(image) = image_from_png(&bytes)
+                {
+                    set_app_icon(Some(&image));
+                    return;
+                }
+                match default_dock {
+                    DefaultDock::LeaveUsersIcon => {}
+                    DefaultDock::Reset => set_app_icon(None),
+                    DefaultDock::BundleArtwork => set_app_icon(resource_icon().as_deref()),
+                }
+            }
             _ => set_app_icon(image_of(id).as_deref()),
         }
     }

@@ -6,7 +6,7 @@ use gpui::TestAppContext;
 
 use super::a11y_labels::spoken;
 use super::media_sessions::set_sidebar_width;
-use super::support::{Browser, SteppedClock, leaked};
+use super::support::{Browser, leak};
 use crate::UiHost;
 use crate::host_data::MediaCapture;
 use crate::media::call::{CallControl, CallMute};
@@ -77,9 +77,7 @@ fn open_card(browser: &Browser, cx: &mut TestAppContext) {
 }
 
 fn shown(browser: &Browser, cx: &mut TestAppContext, key: &str, slot: &str) -> bool {
-    browser
-        .bounds(cx, leaked(format!("{key}:{slot}")))
-        .is_some()
+    browser.bounds(cx, leak(format!("{key}:{slot}"))).is_some()
 }
 
 fn says(browser: &Browser, cx: &mut TestAppContext, label: &str) -> bool {
@@ -109,9 +107,12 @@ fn a_tab_using_the_mic_with_nothing_playing_gets_a_call_card(cx: &mut TestAppCon
         "a voice channel with nothing playing still gets a card"
     );
     let key = card_key(&browser);
+    assert!(
+        shown(&browser, cx, &key, "call-resting"),
+        "the resting card offers the mic"
+    );
     assert!(shown(&browser, cx, &key, "call-microphone"));
-    assert!(shown(&browser, cx, &key, "call-mute"));
-    for gone in ["call-camera", "call-hang-up", "back", "ahead", "play"] {
+    for gone in ["call-camera", "call-hang-up", "back", "ahead", "play:true"] {
         assert!(!shown(&browser, cx, &key, gone), "no {gone} button");
     }
 }
@@ -127,7 +128,7 @@ fn the_mic_and_camera_buttons_mute_in_the_browser_and_show_off(cx: &mut TestAppC
     assert!(says(&browser, cx, "Mute Microphone"));
     assert!(says(&browser, cx, "Turn Off Camera"));
 
-    browser.click(cx, leaked(format!("{key}:call-microphone")));
+    browser.click(cx, leak(format!("{key}:call-microphone")));
     browser.redraw(cx);
     assert_eq!(
         browser.host.call_mute(&tab),
@@ -138,12 +139,12 @@ fn the_mic_and_camera_buttons_mute_in_the_browser_and_show_off(cx: &mut TestAppC
     );
     assert!(says(&browser, cx, "Unmute Microphone"), "the mic shows off");
 
-    browser.click(cx, leaked(format!("{key}:call-camera")));
+    browser.click(cx, leak(format!("{key}:call-camera")));
     browser.redraw(cx);
     assert!(browser.host.call_mute(&tab).camera);
     assert!(says(&browser, cx, "Turn On Camera"), "the camera shows off");
 
-    browser.click(cx, leaked(format!("{key}:call-microphone")));
+    browser.click(cx, leak(format!("{key}:call-microphone")));
     browser.redraw(cx);
     assert!(!browser.host.call_mute(&tab).microphone);
     assert!(says(&browser, cx, "Mute Microphone"));
@@ -192,7 +193,7 @@ fn leave_call_shows_only_when_the_page_offers_it(cx: &mut TestAppContext) {
     browser.redraw(cx);
     open_card(&browser, cx);
     assert!(says(&browser, cx, "Leave Call"));
-    browser.click(cx, leaked(format!("{key}:call-hang-up")));
+    browser.click(cx, leak(format!("{key}:call-hang-up")));
     assert_eq!(
         call_presses(&browser),
         vec![(tab.clone(), CallControl::HangUp)]
@@ -206,38 +207,45 @@ fn leave_call_shows_only_when_the_page_offers_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_open_call_card_keeps_its_height_and_names_what_it_captures(cx: &mut TestAppContext) {
+fn an_open_call_card_is_compact_and_cannot_be_closed(cx: &mut TestAppContext) {
     crate::sidebar::motion_clock::step_by_hand();
     let browser = Browser::open(cx);
     call_in_background(cx, &browser, capture(true, true), None);
-    let resting = browser.bounds(cx, "sidebar-player").expect("the card");
     open_card(&browser, cx);
     let card = browser.bounds(cx, "sidebar-player").expect("the card");
-    assert_eq!(
-        card.size.height, resting.size.height,
-        "a call card opens in place like any other card"
+    assert!(
+        (f32::from(card.size.height) - crate::media::sidebar_player::CALL_EXPANDED_HEIGHT).abs()
+            < 0.5,
+        "a call card opens to 76pt, not the song card's 94pt: {:?}",
+        card.size.height
+    );
+    assert!(
+        browser.bounds(cx, "sidebar-player-close").is_none(),
+        "a call card stays until the call ends"
     );
     assert!(says(&browser, cx, "Using Your Microphone and Camera"));
     let key = card_key(&browser);
     let mic = browser
-        .bounds(cx, leaked(format!("{key}:call-microphone")))
+        .bounds(cx, leak(format!("{key}:call-microphone")))
         .expect("the mic");
     let camera = browser
-        .bounds(cx, leaked(format!("{key}:call-camera")))
+        .bounds(cx, leak(format!("{key}:call-camera")))
         .expect("the camera");
     assert!(
         camera.origin.x < mic.origin.x,
-        "the camera sits left of the mic"
+        "the mic keeps the right edge, where the resting mic sits"
     );
     assert!(
-        browser.bounds(cx, "media-call-subtitle").is_some(),
-        "the lower line carries the site and the call time"
+        browser.bounds(cx, "sidebar-call-subtitle").is_some(),
+        "the subtitle carries the site and the call time"
     );
     crate::sidebar::motion_clock::run_freely();
 }
 
 #[gpui::test]
-fn the_call_buttons_keep_their_order_and_never_overlap_at_minimum_width(cx: &mut TestAppContext) {
+fn leave_call_centers_on_the_card_and_never_overlaps_its_neighbours_at_minimum_width(
+    cx: &mut TestAppContext,
+) {
     crate::sidebar::motion_clock::step_by_hand();
     let browser = Browser::open(cx);
     let hang_up = report(serde_json::json!({
@@ -255,30 +263,23 @@ fn the_call_buttons_keep_their_order_and_never_overlap_at_minimum_width(cx: &mut
         set_sidebar_width(&browser, cx, width);
         open_card(&browser, cx);
         let card = browser.bounds(cx, "sidebar-player").expect("the card");
-        let buttons = [
-            "call-mute",
-            "call-hang-up",
-            "call-camera",
-            "call-microphone",
-        ]
-        .map(|slot| {
+        let [speaker, leave, camera] = ["mute", "call-hang-up", "call-camera"].map(|slot| {
             browser
-                .bounds(cx, leaked(format!("{key}:{slot}")))
+                .bounds(cx, leak(format!("{key}:{slot}")))
                 .unwrap_or_else(|| panic!("width {width}: {slot}"))
         });
-        for pair in buttons.windows(2) {
+        assert!(
+            leave.origin.x >= speaker.origin.x + speaker.size.width
+                && leave.origin.x + leave.size.width <= camera.origin.x,
+            "width {width}: Leave Call {leave:?} overlaps the speaker {speaker:?} or camera {camera:?}"
+        );
+        if width == ardia_theme::layout::DEFAULT_SIDEBAR_WIDTH {
+            let off_center = f32::from(leave.center().x - card.center().x).abs();
             assert!(
-                pair[0].origin.x + pair[0].size.width <= pair[1].origin.x,
-                "width {width}: {:?} overlaps {:?}",
-                pair[0],
-                pair[1]
+                off_center < 0.5,
+                "Leave Call sits {off_center}pt off the card's center"
             );
         }
-        let last = buttons[3];
-        assert!(
-            last.origin.x + last.size.width <= card.origin.x + card.size.width,
-            "width {width}: the mic stays on the card"
-        );
     }
     crate::sidebar::motion_clock::run_freely();
 }
@@ -288,30 +289,16 @@ fn a_song_in_a_tab_using_the_mic_keeps_its_playback_controls(cx: &mut TestAppCon
     let browser = Browser::open(cx);
     call_in_background(cx, &browser, capture(false, true), song());
     let key = card_key(&browser);
-    for kept in ["back", "ahead"] {
+    for kept in ["back", "ahead", "play:true"] {
         assert!(shown(&browser, cx, &key, kept), "a song keeps its {kept}");
     }
-    for gone in ["call-microphone", "call-mute"] {
+    for gone in ["call-microphone", "call-resting", "call-mute"] {
         assert!(!shown(&browser, cx, &key, gone), "a song has no {gone}");
     }
 }
 
-fn tick(browser: &Browser, cx: &mut TestAppContext, millis: u64) {
-    cx.executor().advance_clock(Duration::from_millis(millis));
-    crate::sidebar::motion_clock::advance(Duration::from_millis(millis));
-    cx.run_until_parked();
-    browser.redraw(cx);
-}
-
-fn move_to(browser: &Browser, cx: &mut TestAppContext, at: gpui::Point<gpui::Pixels>) {
-    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
-    visual.simulate_mouse_move(at, None, gpui::Modifiers::none());
-    visual.run_until_parked();
-}
-
 #[gpui::test]
 fn a_pinned_tab_on_a_call_shows_its_mic_in_the_hover_player(cx: &mut TestAppContext) {
-    let _clock = SteppedClock::start();
     let browser = Browser::open(cx);
     let call = browser.new_tab(cx, "https://chat.example.com/voice");
     browser.new_tab(cx, "https://example.org/");
@@ -327,48 +314,37 @@ fn a_pinned_tab_on_a_call_shows_its_mic_in_the_hover_player(cx: &mut TestAppCont
     assert!(browser.host.shows_mini_player(&call));
     browser.settle_rows(cx);
     let tile = browser
-        .bounds(cx, leaked(format!("tile:{}", call.as_str())))
+        .bounds(cx, leak(format!("tile:{}", call.as_str())))
         .expect("the tile");
-    move_to(&browser, cx, tile.center());
-    move_to(
-        &browser,
-        cx,
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(tile.center(), None, gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.simulate_mouse_move(
         tile.center() + gpui::point(gpui::px(2.), gpui::px(0.)),
+        None,
+        gpui::Modifiers::none(),
     );
     let mut waited = 0;
-    let player = loop {
-        tick(&browser, cx, 10);
+    while visual.debug_bounds("mini-player").is_none() {
+        visual.executor().advance_clock(Duration::from_millis(10));
+        visual.run_until_parked();
         waited += 10;
-        if let Some(player) = browser.bounds(cx, "mini-player") {
-            break player;
-        }
         assert!(
             waited < 3000,
             "the hover player shows once the pointer rests"
         );
-    };
-    move_to(
-        &browser,
-        cx,
-        player.origin + gpui::point(gpui::px(3.), gpui::px(3.)),
-    );
-    for _ in 0..20 {
-        tick(&browser, cx, 16);
     }
     let key = format!("mini:{}:{}", browser.window, call);
     for slot in ["call-microphone", "call-camera", "call-mute"] {
         assert!(
-            browser
-                .bounds(cx, leaked(format!("{key}:{slot}")))
-                .is_some(),
+            visual.debug_bounds(leak(format!("{key}:{slot}"))).is_some(),
             "the hover player offers {slot}"
         );
     }
-    browser.click(cx, leaked(format!("{key}:call-microphone")));
-    browser.redraw(cx);
+    let mic = visual
+        .debug_bounds(leak(format!("{key}:call-microphone")))
+        .expect("the mic");
+    visual.simulate_click(mic.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
     assert!(browser.host.call_mute(&call).microphone);
-    assert!(
-        browser.bounds(cx, "media-call-status").is_some(),
-        "the hover player says what is muted"
-    );
 }

@@ -121,10 +121,33 @@ pub fn note_settings_picks(patch: &SettingsPatch) {
 }
 
 pub fn patch(patch: SettingsPatch) -> Msg {
-    Msg::Store(Action::UpdateSettings {
+    Msg::Store(update_settings(patch))
+}
+
+pub fn update_settings(patch: SettingsPatch) -> Action {
+    Action::UpdateSettings {
         patch,
         from_sync: false,
-    })
+    }
+}
+
+fn text_style(size: f32, line: f32) -> gpui::Div {
+    div().text_size(px(size)).line_height(px(line))
+}
+
+pub fn body_text() -> gpui::Div {
+    use crate::primitives::tokens::{line_height, type_size};
+    text_style(type_size::body(), line_height::body())
+}
+
+pub fn caption_text() -> gpui::Div {
+    use crate::primitives::tokens::{line_height, type_size};
+    text_style(type_size::caption(), line_height::caption())
+}
+
+pub fn small_text() -> gpui::Div {
+    use crate::primitives::tokens::{line_height, type_size};
+    text_style(type_size::small(), line_height::body())
 }
 
 pub fn snap(value: f64, min: f64, max: f64, step: f64) -> f64 {
@@ -258,10 +281,10 @@ pub fn memory_saver_level(settings: &Settings) -> &'static str {
     if !settings.memory_saver {
         return "off";
     }
-    let unload = if settings.memory_saver_mode == MemorySaverMode::Maximum {
-        UnloadProfilesAfter::FifteenMinutes
-    } else {
-        UnloadProfilesAfter::Never
+    let unload = match settings.memory_saver_mode {
+        MemorySaverMode::Moderate => UnloadProfilesAfter::OneHour,
+        MemorySaverMode::Balanced => UnloadProfilesAfter::FifteenMinutes,
+        MemorySaverMode::Maximum => UnloadProfilesAfter::FiveMinutes,
     };
     if !settings.load_profiles_when_opened || settings.unload_profiles_after != unload {
         return "custom";
@@ -276,8 +299,9 @@ pub fn memory_saver_level(settings: &Settings) -> &'static str {
 pub fn memory_saver_patch(level: &str) -> Option<SettingsPatch> {
     let unload = match level {
         "off" => return Some(SettingsPatch::new().set("memorySaver", false)),
-        "moderate" | "balanced" => "never",
-        "maximum" => "15m",
+        "moderate" => "1h",
+        "balanced" => "15m",
+        "maximum" => "5m",
         _ => return None,
     };
     Some(
@@ -769,12 +793,7 @@ fn row_shell(
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .text_size(px(crate::primitives::tokens::type_size::body()))
-                        .line_height(px(crate::primitives::tokens::line_height::body()))
-                        .child(title_of(view, row)),
-                )
+                .child(crate::settings::panes::body_text().child(title_of(view, row)))
                 .when_some(description(view, row), |this, text| {
                     this.child(
                         div()
@@ -819,9 +838,7 @@ fn section_header(
         .flex()
         .flex_col()
         .child(
-            div()
-                .text_size(px(crate::primitives::tokens::type_size::body()))
-                .line_height(px(crate::primitives::tokens::line_height::body()))
+            crate::settings::panes::body_text()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(crate::i18n::shared(title.into())),
         )
@@ -1332,9 +1349,7 @@ fn picture_card(view: &SettingsWindowView, card: Card) -> AnyElement {
                 )
                 .when(!caption.is_empty(), |this| {
                     this.child(
-                        div()
-                            .text_size(px(crate::primitives::tokens::type_size::caption()))
-                            .line_height(px(crate::primitives::tokens::line_height::caption()))
+                        crate::settings::panes::caption_text()
                             .text_color(p.text_tertiary)
                             .text_center()
                             .child(caption),
@@ -1495,12 +1510,7 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .text_size(px(crate::primitives::tokens::type_size::body()))
-                        .line_height(px(crate::primitives::tokens::line_height::body()))
-                        .child(rows::shown_keys(row.title)),
-                )
+                .child(crate::settings::panes::body_text().child(rows::shown_keys(row.title)))
                 .child(
                     div()
                         .mt(px(2.))
@@ -1538,9 +1548,7 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                         .flex()
                         .flex_col()
                         .child(
-                            div()
-                                .text_size(px(crate::primitives::tokens::type_size::body()))
-                                .line_height(px(crate::primitives::tokens::line_height::body()))
+                            crate::settings::panes::body_text()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(crate::i18n::t("Theme")),
                         )
@@ -1742,9 +1750,9 @@ fn tab_strip_mode(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
 }
 
 pub const CONTAINER_INDICATORS: [(&str, &str, &str); 3] = [
-    ("tint", "Tint", "The tab takes on the container colour."),
-    ("lines", "Lines", "A coloured line marks the tab."),
-    ("glossy", "Glossy", "A colour sheen fades down the tab."),
+    ("tint", "Tint", "The tab takes on the container color."),
+    ("lines", "Lines", "A colored line marks the tab."),
+    ("glossy", "Glossy", "A color sheen fades down the tab."),
 ];
 
 fn tab_indicator(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
@@ -1812,7 +1820,7 @@ fn command_bar_placement(view: &SettingsWindowView, row: &'static Row) -> AnyEle
                     .text_center()
                     .text_size(px(crate::primitives::tokens::type_size::caption()))
                     .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("Minimalism mode hides the address, so ⌘L opens in the center while it’s on.")),
+                    .child(rows::shown_keys("Minimalism mode hides the address, so ⌘L opens in the center while it’s on.")),
             )
         })
         .into_any_element()
@@ -2745,11 +2753,15 @@ fn plugin_list(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                         ),
                 )
                 .child(
-                    PushButton::new("plugins-show-folder", "Show in Finder", &p)
-                        .disabled(view.host.plugin_folder().is_none())
-                        .on_click(view.emit.click(Msg::Command(SharedString::new_static(
-                            "settings:showPluginsFolder",
-                        )))),
+                    PushButton::new(
+                        "plugins-show-folder",
+                        crate::platform_copy::SHOW_IN_FILE_MANAGER,
+                        &p,
+                    )
+                    .disabled(view.host.plugin_folder().is_none())
+                    .on_click(view.emit.click(Msg::Command(
+                        SharedString::new_static("settings:showPluginsFolder"),
+                    ))),
                 ),
         )
         .child(group(&p, rows))
@@ -2786,7 +2798,7 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
         .children(view.app_icons().iter().map(|choice| {
             let selected = current.as_deref() == Some(choice.id.as_str());
             let label = SharedString::from(if choice.flat {
-                format!("{}, flat", choice.name)
+                format!("{}, painted", choice.name)
             } else {
                 choice.name.clone()
             });
@@ -4009,12 +4021,7 @@ pub fn what_syncs(view: &SettingsWindowView, synced: usize, all_tabs: usize) -> 
         .py(px(ROW_PAD_Y))
         .flex()
         .flex_col()
-        .child(
-            div()
-                .text_size(px(crate::primitives::tokens::type_size::body()))
-                .line_height(px(crate::primitives::tokens::line_height::body()))
-                .child(crate::i18n::t("What syncs")),
-        )
+        .child(crate::settings::panes::body_text().child(crate::i18n::t("What syncs")))
         .child(
             div()
                 .mt(px(8.))

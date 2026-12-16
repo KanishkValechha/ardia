@@ -110,13 +110,17 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     constructor(type, init = {}) {
       super(type, init);
       this._sourceCapabilities = init.sourceCapabilities ?? null;
+      this._detail = init.detail ?? 0;
+    }
+    get detail() {
+      return this._detail;
     }
     get sourceCapabilities() {
       return this._sourceCapabilities;
     }
   }
 
-  class MouseEvent extends Event {
+  class MouseEvent extends UIEvent {
     constructor(type, init = {}) {
       super(type, init);
       this._clientX = init.clientX ?? 20;
@@ -1278,20 +1282,6 @@ test("a video paused and hidden but kept on the page stays in the player as paus
   assert.equal(report?.position, 12);
 });
 
-test("the playback speed command sets the playing element's rate, and refuses anything a browser can't play", () => {
-  const env = loadPageScript({ overrides: { MediaStream: class MediaStream {} } });
-  const video = playingVideo(env);
-  env.receive("media", JSON.stringify({ action: "rate", seconds: 1.5 }));
-  env.flushTimers();
-  assert.equal(video.playbackRate, 1.5);
-  for (const hostile of [0, -1, 17, null, "2", 1e309]) {
-    env.receive("media", JSON.stringify({ action: "rate", seconds: hostile }));
-    assert.equal(video.playbackRate, 1.5, String(hostile));
-  }
-  env.receive("media", JSON.stringify({ action: "rate", seconds: 1 }));
-  assert.equal(video.playbackRate, 1);
-});
-
 const TOP_FRAME_ONLY_MESSAGES = ["theme", "scroll", "selection", "pinch"];
 
 test("a subframe runs none of the top frame's theme, scroll, selection or pinch work", () => {
@@ -1370,14 +1360,14 @@ test("a page whose background changes after load gets its new tint from the idle
   }
 });
 
-function scrollingPage() {
+function scrollingPage(scriptPath) {
   let now = 1000;
   let y = 0;
   let nextTimer = 0;
   const timers = new Map();
   const frames = [];
   const reads = { style: 0, hits: 0, xs: [] };
-  const env = loadPageScript({ overrides: {
+  const env = loadPageScript({ scriptPath, overrides: {
     performance: { now: () => now, timeOrigin: 0 },
     setTimeout: (fn, ms = 0) => {
       timers.set(++nextTimer, { fn, due: now + ms });
@@ -1415,9 +1405,9 @@ function scrollingPage() {
       }
     }
   };
-  const gesture = (frameCount, step, target = env.document) => {
+  const gesture = (frameCount, step, target = env.document, isTrusted = true) => {
     for (let i = 0; i < frameCount; i++) {
-      env.sandbox.dispatchEvent(new env.sandbox.WheelEvent("wheel", { deltaY: step }));
+      env.sandbox.dispatchEvent(new env.sandbox.WheelEvent("wheel", { deltaY: step, isTrusted }));
       if (target === env.document) y += step;
       now += 8;
       env.sandbox.dispatchEvent(new env.sandbox.Event("scroll", { target }));
@@ -2561,6 +2551,14 @@ test("a pane cached as small is measured again on the next wheel gesture after i
 
 const linuxScriptPath = new NativeURL("../../../packages/ardiacore/ios/page_script.js", import.meta.url);
 
+test("Linux ignores synthetic wheel input before a programmatic scroll", () => {
+  const page = scrollingPage(linuxScriptPath);
+  page.gesture(3, 40, page.env.document, false);
+  assert.deepEqual(page.scrollStates(), []);
+  page.gesture(3, 40);
+  assert.deepEqual(page.scrollStates(), ["down"]);
+});
+
 test("the Linux page script keeps password-eye listeners lazy, defers theme checkpoints to idle, and skips layout for non-login inputs", () => {
   const env = loadPageScript({ scriptPath: linuxScriptPath, idle: true });
   const eye = vm.runInContext(EYE_PAGE, env.context);
@@ -2614,6 +2612,50 @@ test("the Linux page script keeps password-eye listeners lazy, defers theme chec
   env.document.activeElement = email;
   env.document.dispatchEvent(new env.sandbox.Event("focusin", { target: email }));
   assert.ok(emailRectCalls > 0, "loginFieldKind still runs and measures eligible login inputs");
+});
+
+const displayMediaPage = ({ active, everActive }) => {
+  const state = { active, everActive };
+  class UserActivation {
+    get isActive() {
+      return state.active;
+    }
+    get hasBeenActive() {
+      return state.everActive;
+    }
+  }
+  class MediaDevices {
+    getDisplayMedia() {
+      return Promise.reject(new Error("the native picker must not open"));
+    }
+    getUserMedia() {
+      return Promise.resolve({ native: true });
+    }
+  }
+  const mediaDevices = new MediaDevices();
+  const env = loadPageScript({ overrides: { navigator: { userActivation: new UserActivation(), mediaDevices } } });
+  const asks = () => env.messages.filter((m) => m.kind === "displayMedia").map((m) => m.data);
+  return { env, mediaDevices, asks };
+};
+
+test("a page clicked before still reaches Ardia's picker after its click's activation lapsed", async () => {
+  const { env, mediaDevices, asks } = displayMediaPage({ active: false, everActive: true });
+  const share = mediaDevices.getDisplayMedia({ video: true });
+  assert.equal(asks().length, 1, "the request goes to the engine, which checks the gesture in this or a related window");
+  env.receive("displayMedia", JSON.stringify({ id: asks()[0].id, sourceId: null, audio: false }));
+  await assert.rejects(share, (error) => error.name === "NotAllowedError");
+});
+
+test("a page nobody clicked still can't ask for the screen at load", async () => {
+  const { mediaDevices, asks } = displayMediaPage({ active: false, everActive: false });
+  await assert.rejects(mediaDevices.getDisplayMedia({ video: true }), (error) => error.name === "InvalidStateError");
+  assert.equal(asks().length, 0);
+});
+
+test("a click's live activation still asks for the screen", () => {
+  const { mediaDevices, asks } = displayMediaPage({ active: true, everActive: true });
+  mediaDevices.getDisplayMedia({ video: true });
+  assert.equal(asks().length, 1);
 });
 
 const callPage = ({ session = null, weakRef = WeakRef } = {}) => {

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use ardia_state::TabId;
 use ardia_state::tabs::Tab;
-use ardia_theme::tokens::radius;
+use ardia_theme::tokens::{radius, space};
 use gpui::{
     AnyElement, App, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, prelude::*,
@@ -13,17 +13,20 @@ use crate::host::UiHost;
 use crate::host_data::MediaCapture;
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::media::call::{CallControl, CallMute};
-use crate::media::compact::{Hold, focusable};
 use crate::media::mini_player::{mute_title, muted, toggle_mute};
 use crate::media::session::NowPlaying;
+use crate::media::sidebar_player::keyboard_switch;
 use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::tooltip;
-use crate::primitives::{hover_fill::pressed_scale, tokens::press_scale};
 use crate::scale::px;
 use crate::window::chrome::Chrome;
 
-const GLYPH: f32 = 11.0;
-const CAPTURE_DOT: f32 = 7.0;
+pub const CARD_BUTTON: f32 = 24.0;
+const CARD_GLYPH: f32 = 12.0;
+const LEAVE_WIDTH: f32 = 36.0;
+pub const DEVICE_GAP: f32 = space::XS;
+const GROUP_GAP: f32 = space::L;
+pub const CAPTURE_DOT: f32 = 7.0;
 const RING: f32 = 1.5;
 const LEGIBLE_RED_ON_DARK: f32 = 0.7;
 const LEGIBLE_RED_ON_LIGHT: f32 = 0.42;
@@ -82,11 +85,13 @@ pub fn leave_button(now: &NowPlaying) -> Option<CallButton> {
     })
 }
 
-pub fn call_buttons(capture: MediaCapture, mute: CallMute, now: &NowPlaying) -> Vec<CallButton> {
-    leave_button(now)
-        .into_iter()
-        .chain(device_buttons(capture, mute))
-        .collect()
+pub fn resting_button(capture: MediaCapture, mute: CallMute) -> Option<CallButton> {
+    let devices = device_buttons(capture, mute);
+    devices
+        .iter()
+        .find(|button| button.control == CallControl::Microphone)
+        .or(devices.first())
+        .copied()
 }
 
 pub fn press_count(control: CallControl) -> &'static str {
@@ -150,16 +155,17 @@ fn press(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Ink {
+pub enum Ink {
+    Plain(Hsla),
     Live,
     Off,
     Alert,
 }
 
-struct Fills {
-    rest: Hsla,
-    hover: Hsla,
-    pressed: Hsla,
+pub struct Fills {
+    pub rest: Hsla,
+    pub hover: Hsla,
+    pub pressed: Hsla,
 }
 
 fn grey(lightness: f32) -> Hsla {
@@ -187,7 +193,7 @@ fn legible_red(c: &Chrome) -> Hsla {
 }
 
 impl Ink {
-    fn of(button: CallButton) -> Ink {
+    pub fn of(button: CallButton) -> Ink {
         match (button.control, button.off) {
             (CallControl::HangUp, _) => Ink::Alert,
             (_, true) => Ink::Off,
@@ -195,8 +201,9 @@ impl Ink {
         }
     }
 
-    fn glyph(self, c: &Chrome) -> Hsla {
+    pub fn glyph(self, c: &Chrome) -> Hsla {
         match self {
+            Ink::Plain(color) => color,
             Ink::Live => c.p.icon,
             Ink::Off if c.p.dark => grey(0.16),
             Ink::Off => grey(0.98),
@@ -204,8 +211,13 @@ impl Ink {
         }
     }
 
-    fn fills(self, c: &Chrome) -> Fills {
+    pub fn fills(self, c: &Chrome) -> Fills {
         match self {
+            Ink::Plain(_) => Fills {
+                rest: gpui::transparent_black(),
+                hover: c.p.toolbar_hover,
+                pressed: c.p.toolbar_pressed,
+            },
             Ink::Live => Fills {
                 rest: c.p.toolbar_hover.opacity(LIVE_WASH),
                 hover: c.p.toolbar_hover,
@@ -236,20 +248,22 @@ impl Ink {
     }
 }
 
-struct Face {
+pub struct Face {
     pub icon: &'static str,
     pub tip: &'static str,
     pub note: Option<&'static str>,
+    pub width: f32,
     pub side: f32,
+    pub glyph: f32,
     pub ink: Ink,
 }
 
-fn card_button(
+pub fn card_button(
     c: &Chrome,
     id: String,
     face: Face,
     enabled: bool,
-    hold: Option<Hold>,
+    holds: Option<(String, usize)>,
     run: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let Fills {
@@ -258,6 +272,7 @@ fn card_button(
         pressed,
     } = face.ink.fills(c);
     let selector = id.clone();
+    let optical_x = if face.icon == "play.fill" { 1.0 } else { 0.0 };
     let tip = face.tip;
     let id = gpui::ElementId::from(gpui::SharedString::from(id));
     let element = div()
@@ -268,9 +283,9 @@ fn card_button(
             this.aria_description(crate::i18n::shared(note.into()))
         })
         .debug_selector(move || selector)
-        .relative()
         .flex_none()
-        .size(px(face.side))
+        .w(px(face.width))
+        .h(px(face.side))
         .rounded(px(radius::control()))
         .bg(rest)
         .flex()
@@ -278,70 +293,57 @@ fn card_button(
         .justify_center()
         .when(enabled, |this| {
             this.hover(move |s| s.bg(hover))
-                .active(move |s| pressed_scale(s.bg(pressed), press_scale::ICON))
-                .tooltip(tooltip(tip.into(), c.p))
+                .active(move |s| s.bg(pressed))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
                     run(window, cx);
-                    window.refresh();
                 })
+                .tooltip(tooltip(tip.into(), c.p))
         })
-        .child(symbol(
+        .child(div().relative().left(px(optical_x)).child(symbol(
             c.host.as_ref(),
             face.icon,
-            GLYPH,
+            face.glyph,
             face.side,
             SymbolWeight::Regular,
             face.ink.glyph(c),
-        ));
-    focusable(c, id, element, enabled, radius::control(), hold)
+        )));
+    keyboard_switch(c, id, element, enabled, radius::control(), holds)
 }
 
-pub struct Press<'a> {
-    pub key: &'a str,
-    pub tab: &'a Tab,
-    pub side: f32,
-    pub enabled: bool,
-    pub hold: Option<Hold>,
+fn call_face(button: CallButton) -> Face {
+    Face {
+        icon: button.icon,
+        tip: button.tip,
+        note: if button.off {
+            off_note(button.control)
+        } else {
+            None
+        },
+        width: if button.control == CallControl::HangUp {
+            LEAVE_WIDTH
+        } else {
+            CARD_BUTTON
+        },
+        side: CARD_BUTTON,
+        glyph: CARD_GLYPH,
+        ink: Ink::of(button),
+    }
 }
 
-pub fn call_button(c: &Chrome, button: CallButton, press_on: Press) -> AnyElement {
-    let Press {
-        key,
-        tab,
-        side,
-        enabled,
-        hold,
-    } = press_on;
+fn call_button(c: &Chrome, id: String, tab: &Tab, button: CallButton, enabled: bool) -> AnyElement {
     card_button(
         c,
-        format!("{key}:{}", button.slot),
-        Face {
-            icon: button.icon,
-            tip: button.tip,
-            note: if button.off {
-                off_note(button.control)
-            } else {
-                None
-            },
-            side,
-            ink: Ink::of(button),
-        },
+        id,
+        call_face(button),
         enabled,
-        hold,
+        None,
         press(c.host, &tab.id, button.control),
     )
 }
 
-pub fn call_mute_button(c: &Chrome, press_on: Press) -> AnyElement {
-    let Press {
-        key,
-        tab,
-        side,
-        enabled,
-        hold,
-    } = press_on;
+pub fn call_mute_button(c: &Chrome, key: &str, tab: &Tab, enabled: bool) -> AnyElement {
     let host = Arc::clone(c.host);
     let toggled = tab.clone();
     let off = muted(c, tab);
@@ -356,16 +358,53 @@ pub fn call_mute_button(c: &Chrome, press_on: Press) -> AnyElement {
             },
             tip: mute_title(c, tab),
             note: None,
-            side,
+            width: CARD_BUTTON,
+            side: CARD_BUTTON,
+            glyph: CARD_GLYPH,
             ink: if off { Ink::Off } else { Ink::Live },
         },
         enabled,
-        hold,
+        None,
         move |_, _| {
             ardia_telemetry::counts::count("media_card_call_mutes");
             toggle_mute(&host, &toggled)
         },
     )
+}
+
+pub fn device_group(c: &Chrome, key: &str, tab: &Tab, enabled: bool) -> AnyElement {
+    div()
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(DEVICE_GAP))
+        .children(
+            device_buttons(c.host.media_access(&tab.id), c.host.call_mute(&tab.id))
+                .into_iter()
+                .map(|button| {
+                    call_button(c, format!("{key}:{}", button.slot), tab, button, enabled)
+                }),
+        )
+        .into_any_element()
+}
+
+pub fn leave_call(
+    c: &Chrome,
+    key: &str,
+    tab: &Tab,
+    now: &NowPlaying,
+    enabled: bool,
+) -> Option<AnyElement> {
+    leave_button(now)
+        .map(|button| call_button(c, format!("{key}:{}", button.slot), tab, button, enabled))
+}
+
+pub fn resting_call_button(c: &Chrome, key: &str, tab: &Tab, enabled: bool) -> AnyElement {
+    match resting_button(c.host.media_access(&tab.id), c.host.call_mute(&tab.id)) {
+        Some(button) => call_button(c, format!("{key}:call-resting"), tab, button, enabled),
+        None => call_mute_button(c, key, tab, enabled),
+    }
 }
 
 pub fn capture_dot(c: &Chrome, tab: &Tab) -> AnyElement {
@@ -387,6 +426,26 @@ pub fn capture_dot(c: &Chrome, tab: &Tab) -> AnyElement {
             }
         })
         .tooltip(tooltip(label.into(), c.p))
+        .into_any_element()
+}
+
+pub fn call_row(c: &Chrome, key: &str, tab: &Tab, now: &NowPlaying, enabled: bool) -> AnyElement {
+    div()
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .child(call_mute_button(c, key, tab, enabled))
+        .children(
+            leave_call(c, key, tab, now, enabled)
+                .map(|leave| div().flex_none().ml(px(GROUP_GAP)).child(leave)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .ml(px(GROUP_GAP))
+                .child(device_group(c, key, tab, enabled)),
+        )
         .into_any_element()
 }
 
@@ -424,7 +483,7 @@ mod tests {
     }
 
     #[test]
-    fn the_camera_sits_left_of_the_mic_and_leave_call_comes_first() {
+    fn the_camera_sits_left_of_the_mic_so_the_mic_keeps_the_right_edge() {
         let none = CallMute::default();
         assert_eq!(
             controls(&device_buttons(both(), none)),
@@ -435,18 +494,19 @@ mod tests {
             [CallControl::Microphone]
         );
         assert_eq!(
-            controls(&call_buttons(both(), none, &live(&["hangup"]))),
-            [
-                CallControl::HangUp,
-                CallControl::Camera,
-                CallControl::Microphone
-            ],
-            "Leave Call sits after the speaker and before the devices"
+            resting_button(both(), none).map(|button| button.control),
+            Some(CallControl::Microphone),
+            "the resting card offers the mic, under the same spot as the open card's mic"
         );
+        let camera_only = MediaCapture {
+            camera: true,
+            ..MediaCapture::default()
+        };
         assert_eq!(
-            controls(&call_buttons(MediaCapture::default(), none, &live(&[]))),
-            []
+            resting_button(camera_only, none).map(|button| button.control),
+            Some(CallControl::Camera)
         );
+        assert_eq!(resting_button(MediaCapture::default(), none), None);
     }
 
     #[test]

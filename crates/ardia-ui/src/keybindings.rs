@@ -463,10 +463,6 @@ pub fn resolve_bindings_on<'a>(
     ShortcutMap::resolve_on(sources, &overrides, layer)
 }
 
-pub fn is_reserved(id: &str) -> bool {
-    is_reserved_on(Platform::current(), id)
-}
-
 pub fn is_reserved_on(platform: Platform, id: &str) -> bool {
     let base = id.split_once(':').map_or(id, |(base, _)| base);
     if RESERVED.contains(&id) || RESERVED.contains(&base) {
@@ -1025,6 +1021,12 @@ mod tests {
         };
         for (keys, id) in [
             ("ctrl-j", "downloads"),
+            ("ctrl-h", "showHistory"),
+            ("ctrl-u", "viewSource"),
+            ("ctrl-shift-delete", "clearBrowsingData"),
+            ("ctrl-shift-o", "manageBookmarks"),
+            ("f3", "findNext"),
+            ("shift-f3", "findPrevious"),
             ("f6", "focusCommandBar"),
             ("ctrl-f", "findInPage"),
             ("ctrl-t", "newTab"),
@@ -1435,10 +1437,10 @@ mod tests {
 
     #[test]
     fn browser_chrome_shortcuts_are_reserved_from_the_page() {
-        assert!(is_reserved("newTab"));
-        assert!(is_reserved("selectTab:3"));
-        assert!(is_reserved("switchProfile:p-1"));
-        assert!(!is_reserved("back"));
+        assert!(is_reserved_on(Platform::current(), "newTab"));
+        assert!(is_reserved_on(Platform::current(), "selectTab:3"));
+        assert!(is_reserved_on(Platform::current(), "switchProfile:p-1"));
+        assert!(!is_reserved_on(Platform::current(), "back"));
         assert!(!is_reserved_on(Platform::Mac, "toggleSidebar"));
         assert!(handled_by_platform("std:copy:"));
         assert!(!handled_by_platform("std:closeWindow:"));
@@ -1529,7 +1531,21 @@ mod tests {
             assert_eq!(command(keys, &browser).as_deref(), Some(id), "{keys}");
         }
         for keys in [
-            "ctrl-c", "ctrl-v", "ctrl-a", "ctrl-f", "ctrl-z", "t", "escape",
+            "ctrl-c",
+            "ctrl-v",
+            "ctrl-a",
+            "ctrl-f",
+            "ctrl-z",
+            "t",
+            "escape",
+            "ctrl-u",
+            "ctrl-h",
+            "ctrl-g",
+            "ctrl-shift-g",
+            "ctrl-shift-o",
+            "ctrl-shift-delete",
+            "f3",
+            "shift-f3",
         ] {
             assert_eq!(command(keys, &browser), None, "{keys} stays with the page");
         }
