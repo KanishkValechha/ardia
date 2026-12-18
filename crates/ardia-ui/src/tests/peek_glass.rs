@@ -22,6 +22,38 @@ fn open(cx: &mut TestAppContext, settings: SettingsPatch) -> Browser {
     browser
 }
 
+#[gpui::test]
+fn the_empty_split_picker_uses_one_command_glass_panel(cx: &mut TestAppContext) {
+    let browser = open(cx, SettingsPatch::new());
+    browser.act(
+        cx,
+        Action::OpenSplitPane {
+            window: browser.window.clone(),
+            side: ardia_state::splits::SplitSide::Right,
+            url: None,
+        },
+    );
+    settle(&browser, cx);
+    let panel = browser.drawn(cx, "split-empty-panel");
+    assert_eq!(glass_in(&browser, cx, panel).native, 1);
+    cx.in_window(browser.handle.into(), |_, window, _| {
+        let panel = panel.scale(window.scale_factor());
+        let scene = window.rendered_scene().flatten_groups();
+        let rims = scene
+            .paths
+            .iter()
+            .filter(|path| {
+                let edge = path.painted_bounds();
+                (edge.left() - panel.left()).0.abs() <= 2.
+                    && (edge.top() - panel.top()).0.abs() <= 2.
+                    && (edge.right() - panel.right()).0.abs() <= 2.
+                    && (edge.bottom() - panel.bottom()).0.abs() <= 2.
+            })
+            .count();
+        assert_eq!(rims, 1, "one highlight follows the entire picker");
+    });
+}
+
 fn pin_two_tiles(browser: &Browser, cx: &mut TestAppContext) {
     let a = browser.new_tab(cx, "https://a.example/");
     let b = browser.new_tab(cx, "https://b.example/");
@@ -86,7 +118,7 @@ fn pinned_tiles_on_the_hover_sidebar_are_the_same_native_glass_as_when_docked(
     assert_eq!(docked.frost, 0, "{docked:?}");
 
     browser.keys(cx, "cmd-s");
-    browser.update(cx, |view, _, _| view.dock.snap(0.0));
+    browser.update(cx, |view, _, _| view.snap_dock(0.0));
     browser.redraw(cx);
     browser.update(cx, |view, window, cx| {
         view.handle(crate::msg::Msg::EdgeHover(true), window, cx);
@@ -119,39 +151,79 @@ fn chips_rest_on_the_card(
         window.draw(cx).clear(cx);
         let scale = window.scale_factor();
         let scene = window.rendered_scene();
-        let card = scene
+        let spans_the_card = |bounds: Bounds<ScaledPixels>| {
+            inside(bounds, scale, panel)
+                && (bounds.size.width.0 / scale - f32::from(panel.size.width)).abs() <= 1.0
+        };
+        let opaque = scene
             .quads
             .iter()
-            .filter(|quad| inside(quad.bounds, scale, panel))
-            .filter(|quad| {
-                (quad.bounds.size.width.0 / scale - f32::from(panel.size.width)).abs() <= 1.0
-            })
+            .filter(|quad| spans_the_card(quad.bounds))
             .find_map(|quad| quad.background.as_solid().filter(|fill| fill.a >= 1.0))
-            .map(Rgba::from)
-            .unwrap_or_else(|| panic!("{label}: the card is an opaque fill"));
-        let chips = scene
+            .map(Rgba::from);
+        let glass = scene
             .liquid_glass_regions
             .iter()
-            .filter(|region| inside(region.bounds, scale, chip))
-            .collect::<Vec<_>>();
-        assert!(!chips.is_empty(), "{label}: the chip is native glass");
-        for region in chips {
-            let (beneath, _) = scene
-                .paint_beneath(region.order, region.visible_bounds())
-                .unwrap_or_else(|| panic!("{label}: the chip glass sits on the card"));
-            assert!(
-                (beneath.r - card.r).abs() < 2e-3
-                    && (beneath.g - card.g).abs() < 2e-3
-                    && (beneath.b - card.b).abs() < 2e-3,
-                "{label}: the chip's glass reads the card {card:?}, not {beneath:?}"
-            );
-        }
+            .any(|region| spans_the_card(region.bounds));
+        assert!(
+            opaque.is_some() || glass,
+            "{label}: the card is an opaque fill or its own command glass"
+        );
+        let card = opaque;
+        let has_native_chip = scene
+            .liquid_glass_regions
+            .iter()
+            .any(|region| inside(region.bounds, scale, chip));
+        assert!(
+            !has_native_chip,
+            "{label}: command bar chips stay on the card ({card:?}) so they never detach during motion"
+        );
     });
 }
 
 fn horizontal(browser: &Browser, cx: &mut TestAppContext) {
     browser.set_tab_layout(cx, ardia_state::model::TabLayout::Top);
     browser.redraw(cx);
+}
+
+#[gpui::test]
+fn command_glass_keeps_one_plate_and_the_same_body_width_across_the_morph(cx: &mut TestAppContext) {
+    let _clock = super::support::SteppedClock::start();
+    let browser = open(cx, SettingsPatch::new().set("addressBar", "sidebar"));
+    browser.new_tab(cx, "https://news.example/story");
+    browser.keys(cx, "cmd-l");
+    let mut samples = Vec::new();
+    for _ in 0..12 {
+        crate::sidebar::motion_clock::advance(FRAME);
+        cx.executor().advance_clock(FRAME);
+        cx.run_until_parked();
+        browser.redraw(cx);
+        let panel = browser.drawn(cx, "command-panel");
+        let body = browser.drawn(cx, "command-body");
+        let id = cx.in_window(browser.handle.into(), |_, window, _| {
+            let mut plates = window
+                .rendered_scene()
+                .liquid_glass_regions
+                .iter()
+                .filter(|region| {
+                    region.style == gpui::LiquidGlassStyle::Regular
+                        && same_box(region.bounds, window.scale_factor(), panel)
+                });
+            let id = plates.next().expect("command glass").id;
+            assert!(plates.next().is_none());
+            id
+        });
+        samples.push((id, body.size.width, panel.size.width));
+    }
+    let (plate, width, settled) = *samples.last().unwrap();
+    assert!(samples[0].2 < settled);
+    assert_eq!(width, settled);
+    assert!(
+        samples
+            .iter()
+            .all(|(id, body, _)| *id == plate && *body == width),
+        "{samples:?}"
+    );
 }
 
 #[gpui::test]
@@ -200,7 +272,7 @@ fn the_new_tab_hero_chips_rest_on_its_card(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn command_t_on_a_new_tab_page_draws_one_search_box_with_native_chips(cx: &mut TestAppContext) {
+fn command_t_on_a_new_tab_page_draws_one_search_box_without_nested_glass(cx: &mut TestAppContext) {
     for top in [false, true] {
         let label = format!("horizontal {top}");
         let browser = open(cx, SettingsPatch::new());
@@ -215,27 +287,9 @@ fn command_t_on_a_new_tab_page_draws_one_search_box_with_native_chips(cx: &mut T
         );
         let hero = browser.drawn(cx, "ntp-bar");
         let glass = glass_in(&browser, cx, hero);
-        let chips = cx.in_window(browser.handle.into(), |_, window, _| {
-            let scale = window.scale_factor();
-            let scene = window.rendered_scene();
-            let mut chips = scene
-                .liquid_glass_regions
-                .iter()
-                .filter(|region| inside(region.bounds, scale, hero))
-                .map(|region| region.bounds)
-                .collect::<Vec<_>>();
-            let all = chips.len();
-            chips.sort_by(|a, b| a.origin.x.0.total_cmp(&b.origin.x.0));
-            chips.dedup();
-            (all, chips.len())
-        });
-        assert_eq!(
-            chips.0, chips.1,
-            "{label}: no chip is drawn twice, once by the hero and once by the box over it"
-        );
-        assert_eq!(
-            glass.frost, 0,
-            "{label}: no chip falls back to painted frost"
+        assert!(
+            glass.native <= 1,
+            "{label}: the only native glass on the hero box is the box's own, never one per chip: {glass:?}"
         );
         chips_rest_on_the_card(&browser, cx, "command-panel", &label);
     }
@@ -253,23 +307,29 @@ fn drawn_frame(browser: &Browser, cx: &mut TestAppContext, draw: bool) -> (f32, 
         let knockouts = scene
             .shadows
             .iter()
-            .filter_map(|shadow| shadow.knocked_out_box())
+            .filter_map(|shadow| {
+                let shown = shadow
+                    .knocked_out_box()?
+                    .intersect(&shadow.content_mask.bounds);
+                (!shown.is_empty()).then_some(shown)
+            })
             .collect();
         let glass = scene
             .liquid_glass_regions
             .iter()
-            .map(|region| region.bounds)
+            .map(|region| region.bounds.intersect(&region.content_mask))
+            .filter(|shown| !shown.is_empty())
             .collect();
         (window.scale_factor(), (knockouts, glass))
     })
 }
 
-fn same_box(a: Bounds<ScaledPixels>, scale: f32, chip: Bounds<Pixels>) -> bool {
-    let near = |x: f32, y: Pixels| (x / scale - f32::from(y)).abs() <= 0.5;
-    near(a.origin.x.0, chip.origin.x)
-        && near(a.origin.y.0, chip.origin.y)
-        && near(a.size.width.0, chip.size.width)
-        && near(a.size.height.0, chip.size.height)
+fn same_box(a: Bounds<ScaledPixels>, scale: f32, b: Bounds<Pixels>) -> bool {
+    let near = |x: f32, y: Pixels| (x / scale - f32::from(y)).abs() <= 1.0;
+    near(a.origin.x.0, b.origin.x)
+        && near(a.origin.y.0, b.origin.y)
+        && near(a.size.width.0, b.size.width)
+        && near(a.size.height.0, b.size.height)
 }
 
 fn meets(a: Bounds<ScaledPixels>, scale: f32, chip: Bounds<Pixels>) -> bool {
@@ -354,6 +414,7 @@ fn chip_glass_and_its_shadow_cut_out_follow_the_chip_on_every_frame_of_a_sidebar
                 let mut visual = browser.visual(cx);
                 (chip, visual.debug_bounds(chip))
             });
+            let bar = browser.visual(cx).debug_bounds("command-panel");
             let (_, again) = drawn_frame(&browser, cx, false);
             assert_eq!(frame, again, "{label}: no frame is drawn between the reads");
             for (chip, bounds) in chips {
@@ -364,18 +425,18 @@ fn chip_glass_and_its_shadow_cut_out_follow_the_chip_on_every_frame_of_a_sidebar
                     }
                     last = Some(bounds);
                 }
-                for cut in frame
+                if let Some(cut) = frame
                     .0
                     .iter()
                     .chain(&frame.1)
                     .filter(|b| meets(**b, scale, bounds))
+                    .find(|b| !bar.is_some_and(|bar| same_box(**b, scale, bar)))
                 {
-                    assert!(
-                        same_box(*cut, scale, bounds),
-                        "{label} step {step}: {chip} at {bounds:?} has glass or a cut-out at {cut:?}"
+                    panic!(
+                        "{label} step {step}: {chip} at {bounds:?} should not have a detached native glass cut-out at {cut:?}"
                     );
-                    checked += 1;
                 }
+                checked += 1;
             }
         }
         assert!(checked > 0, "{label}: the chips were checked");

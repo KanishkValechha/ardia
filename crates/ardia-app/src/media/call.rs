@@ -91,7 +91,7 @@ mod tests {
     use super::*;
     use crate::tab_lifecycle::tests::World;
     use ardia_engine::{EngineEvent, EngineTabId, MediaAccess, PageMessage};
-    use ardia_ui::media::call::CAPTURE_GAP_MS;
+    use ardia_ui::media::call::CAPTURE_GAP_WINDOW_MS;
 
     fn capture(world: &World, tab: EngineTabId, microphone: bool, camera: bool) {
         world.engine.emit(EngineEvent::MediaAccessChanged {
@@ -193,7 +193,7 @@ mod tests {
 
         capture(&world, page, false, false);
         ardia_ui::sidebar::motion_clock::advance(std::time::Duration::from_millis(
-            CAPTURE_GAP_MS as u64,
+            CAPTURE_GAP_WINDOW_MS as u64,
         ));
         capture(&world, page, true, false);
         assert_eq!(

@@ -40,7 +40,7 @@ fn split_pair(browser: &Browser, cx: &mut TestAppContext) -> (TabId, TabId) {
         Orientation::Horizontal,
     );
     browser.activate_tab(cx, &first);
-    browser.redraw(cx);
+    browser.settle_split_motion(cx);
     (first, second)
 }
 
@@ -83,6 +83,7 @@ fn move_to(
 fn hover_pane(browser: &Browser, cx: &mut TestAppContext, index: usize) {
     let at = pane_centre(browser, cx, index);
     move_to(browser, cx, at, None);
+    browser.settle_split_motion(cx);
 }
 
 fn press_label(nodes: &[super::a11y_scenes::Node], label: &str) -> usize {
@@ -97,6 +98,7 @@ fn the_hovered_pane_alone_shows_its_handle(
     key: &str,
     value: impl Into<serde_json::Value>,
 ) {
+    let _clock = SteppedClock::start();
     let (browser, first, second) = toolbarless_split(cx, key, value);
     assert!(!on_screen(&browser, cx, "toolbar-pane-split", &first));
     assert!(!on_screen(&browser, cx, "pane-handle", &first));
@@ -142,6 +144,7 @@ fn with_minimalism_on_a_hovered_split_pane_shows_its_handle(cx: &mut TestAppCont
 
 #[gpui::test]
 fn split_panes_with_a_toolbar_keep_their_buttons_there_and_show_no_handle(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
     let browser = Browser::open(cx);
     assert_ne!(
         browser.state().effective_layout(browser.window.as_str()),
@@ -854,8 +857,8 @@ fn site_controls_stay_reachable_as_a_translated_pane_expands_and_folds(cx: &mut 
     update_page(&b, cx, &tabs[0], |page| page.security = Some(Secure));
     focus_first_page(&b, cx, &tabs);
     for (compact, tab, folded, full, middle, wide) in [
-        (false, &tabs[1], 943., 946., 967., 1018.),
-        (true, &tabs[0], 952., 955., 979., 1009.),
+        (false, &tabs[1], 961., 964., 985., 1036.),
+        (true, &tabs[0], 943., 946., 970., 1000.),
     ] {
         setting(&b, cx, "compactToolbar", compact);
         b.host.set_site_panel(tab.clone(), translation(true));
@@ -965,8 +968,8 @@ fn blocked_popups_follow_the_capturing_pane_through_resize(cx: &mut TestAppConte
     let camera = capture(true, false);
     b.host.set_media_access(tab, camera);
     let menu = selector("toolbar-pane-split", tab);
-    resize(&b, cx, 943., 600.);
-    for width in [967., 1018., 967., 943., 500., 943., 967.] {
+    resize(&b, cx, 961., 600.);
+    for width in [985., 1036., 985., 961., 500., 961., 985.] {
         select_pane(&b, cx, &tabs[0]);
         b.click(cx, menu);
         b.keys(cx, "down");
@@ -976,7 +979,7 @@ fn blocked_popups_follow_the_capturing_pane_through_resize(cx: &mut TestAppConte
         assert!(page_holds_focus(&b, cx, &tabs[0]));
         check_toolbar(&b, cx);
         let inline = pane_button(&b, cx, tab, "Pop-ups blocked on this page");
-        assert_eq!(inline.is_some(), width == 1018. || width == 943.);
+        assert_eq!(inline.is_some(), width == 1036. || width == 961.);
         let capture = if width == 500. {
             CAMERA_MENU
         } else {
@@ -1034,11 +1037,10 @@ fn blocked_popups_follow_the_capturing_pane_through_resize(cx: &mut TestAppConte
     b.keys(cx, "escape");
 }
 
-#[cfg(target_os = "linux")]
 #[gpui::test]
 fn right_clicking_a_badge_in_the_address_field_opens_the_url_menu(cx: &mut TestAppContext) {
+    let _linux = super::support::DrawnPlatform::on(cx, Platform::Linux);
     let (_scene, b, tabs) = toolbar_scene(cx, true, WindowKind::Main);
-    draw_as(Some(Platform::Linux));
     resize(&b, cx, 1600., 600.);
     let at = b.drawn(cx, "url-lock").center();
     let mut window = visual(&b, cx);
@@ -1049,11 +1051,10 @@ fn right_clicking_a_badge_in_the_address_field_opens_the_url_menu(cx: &mut TestA
     assert!(matches!(menu, Some((MenuTarget::UrlBar(tab, _), _)) if tab == tabs[0]));
 }
 
-#[cfg(target_os = "linux")]
 #[gpui::test]
 fn right_clicking_narrow_pane_badges_does_not_open_the_window_menu(cx: &mut TestAppContext) {
+    let _linux = super::support::DrawnPlatform::on(cx, Platform::Linux);
     let (_scene, b, tabs) = toolbar_scene(cx, true, WindowKind::Incognito);
-    draw_as(Some(Platform::Linux));
     b.toggle_sidebar(cx);
     set_shares(&b, cx, &tabs[0], vec![0.205, 0.4, 0.395]);
     resize(&b, cx, 500., 400.);
@@ -1192,7 +1193,7 @@ fn dragging_the_first_divider_keeps_the_last_pane_and_its_controls_still(cx: &mu
             page.security = Some(Insecure);
         });
     }
-    resize_across_boundary(&b, cx, &tabs, 1006., 792., true);
+    resize_across_boundary(&b, cx, &tabs, 1024., 792., true);
     let menu = selector("toolbar-pane-split", &tabs[2]);
     let close = selector("toolbar-pane-close", &tabs[2]);
     let coral = |cx: &mut TestAppContext| {
@@ -1363,8 +1364,8 @@ fn a_stacked_pane_gives_the_empty_toolbar_row_back_to_the_page(cx: &mut TestAppC
 #[gpui::test]
 fn pane_controls_fit_through_resize_and_hover(cx: &mut TestAppContext) {
     let (_scene, b, tabs) = three_panes(cx, true);
-    resize_across_boundary(&b, cx, &tabs, 943., 820., true);
-    for width in [500., 735., 841., 943., 946., 1111., 1114., 1280., 500.] {
+    resize_across_boundary(&b, cx, &tabs, 961., 820., true);
+    for width in [500., 735., 841., 961., 964., 1111., 1114., 1280., 500.] {
         resize(&b, cx, width, 500.);
         check_toolbar(&b, cx);
         if let Some(field) = b.bounds(cx, "url-field") {
@@ -1390,6 +1391,7 @@ fn pane_controls_fit_through_resize_and_hover(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_handle_opens_the_split_menu_and_closes_its_pane(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
     let sharing = sharing_on("split-pane-handle-menu");
     let (browser, first, second) = toolbarless_split(cx, "addressBar", "sidebar");
     let _ = sharing.taken();
@@ -1416,6 +1418,7 @@ fn the_handle_opens_the_split_menu_and_closes_its_pane(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn a_drag_from_the_handle_keeps_it_and_hides_the_other_panes_handle(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
     let sharing = sharing_on("split-pane-handle-drag");
     let (browser, first, second) = toolbarless_split(cx, "minimalismMode", true);
     let _ = sharing.taken();
@@ -1437,7 +1440,7 @@ fn a_drag_from_the_handle_keeps_it_and_hides_the_other_panes_handle(cx: &mut Tes
     let mut visual = browser.visual(cx);
     visual.simulate_mouse_up(far, MouseButton::Left, Modifiers::none());
     visual.run_until_parked();
-    browser.redraw(cx);
+    browser.settle_split_motion(cx);
     assert!(browser.bounds(cx, "pane-drag-ghost").is_none());
     assert!(!on_screen(&browser, cx, "pane-handle", &first));
     assert!(on_screen(&browser, cx, "pane-handle", &second));

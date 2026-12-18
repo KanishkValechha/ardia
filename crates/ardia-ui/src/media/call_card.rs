@@ -6,13 +6,14 @@ use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::media::call_controls::{
     CAPTURE_DOT, CARD_BUTTON, DEVICE_GAP, call_status, capture_dot, device_group, leave_call,
 };
-use crate::media::mini_player::{media_tokens, muted, next_elapsed_tick_ms, now_ms, tabular_label};
+use crate::media::mini_player::{muted, next_elapsed_tick_ms, now_ms, tabular_label};
 use crate::media::session::{NowPlaying, Session, format_time};
 use crate::media::sidebar_player::{
     ART, ARTIST_HEIGHT, BUTTON, CONTROLS_ROW, ROW_INSET, Reveal, TITLE_HEIGHT, TRAILING_INSET,
     card_width, close_corner_inset,
 };
 use crate::primitives::tokens::type_size;
+use crate::primitives::tokens::typography::TextRole;
 use crate::scale::px;
 use crate::window::chrome::Chrome;
 
@@ -38,10 +39,9 @@ pub fn call_subtitle(tab: &Tab, session: &Session, line_height: f32, color: Hsla
                 .text_color(color)
                 .child(host),
         )
-        .child(div().flex_none().pl(px(3.0)).child(tabular_label(
+        .child(div().flex_none().pl(px(space::XXS)).child(tabular_label(
             format!("\u{b7}\u{2009}{elapsed}"),
-            11.0,
-            line_height,
+            ardia_theme::tokens::TypeSize::Caption,
             color,
         )))
         .into_any_element()
@@ -55,13 +55,12 @@ pub fn call_tick_ms(ticking: bool, now: &NowPlaying) -> Option<u64> {
 
 pub fn call_status_line(c: &Chrome, tab: &Tab, color: Hsla) -> Option<AnyElement> {
     call_status(c.host.call_mute(&tab.id), muted(c, tab)).map(|status| {
-        div()
+        TextRole::Caption
+            .apply(div())
             .min_w_0()
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
-            .text_size(px(type_size::caption()))
-            .line_height(px(14.0))
             .text_color(color)
             .child(crate::i18n::t(status))
             .into_any_element()
@@ -119,7 +118,6 @@ pub fn call_title(
     r: Reveal,
     title: impl IntoElement,
 ) -> AnyElement {
-    let tokens = media_tokens(c);
     div()
         .flex_1()
         .min_w_0()
@@ -144,7 +142,12 @@ pub fn call_title(
                 .h(px(ARTIST_HEIGHT))
                 .flex()
                 .opacity(r.artist)
-                .child(call_subtitle(tab, session, ARTIST_HEIGHT, tokens.secondary)),
+                .child(call_subtitle(
+                    tab,
+                    session,
+                    ARTIST_HEIGHT,
+                    c.p.text_secondary,
+                )),
         )
         .into_any_element()
 }

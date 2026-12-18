@@ -810,6 +810,13 @@ fn short_command_bars_keep_the_field_selection_and_actions_in_view(cx: &mut Test
     }
 }
 
+fn settle_panel(browser: &Browser, cx: &mut TestAppContext) {
+    for _ in 0..budget(MORPH.resize).max(budget(MORPH.open)) {
+        step(cx);
+    }
+    browser.redraw(cx);
+}
+
 fn resize(browser: &Browser, cx: &mut TestAppContext, width: f32, height: f32) {
     cx.simulate_window_resize(browser.handle.into(), size(px(width), px(height)));
     cx.run_until_parked();
@@ -930,6 +937,7 @@ fn short_command_bar_keeps_incognito_text_readable_and_scrollable(cx: &mut TestA
         read_to_end(cx);
         assert_eq!(bounds(cx, "command-panel"), bar);
         browser.typed(cx, "site");
+        settle_panel(&browser, cx);
         if bookmarks_shown {
             assert!(browser.bounds(cx, "ntp-incognito-heading").is_none());
             assert_eq!(bounds(cx, "command-panel").top(), page_top);
@@ -940,6 +948,7 @@ fn short_command_bar_keeps_incognito_text_readable_and_scrollable(cx: &mut TestA
         visible_row(&browser, cx, "suggestion-0");
         footer_targets(&browser, cx);
         browser.keys(cx, "cmd-a backspace");
+        settle_panel(&browser, cx);
         assert_eq!(bounds(cx, "command-panel"), bar);
         assert_eq!(bounds(cx, "ntp-incognito-heading"), heading);
         wheel(&browser, cx, "ntp-incognito-heading", 400.);
@@ -951,6 +960,7 @@ fn short_command_bar_keeps_incognito_text_readable_and_scrollable(cx: &mut TestA
 
 #[gpui::test]
 fn short_command_bar_on_a_scaled_new_tab_has_room_for_a_result(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
     let browser = stage(cx, Opener::NewTabHero);
     setting(&browser, cx, "interfaceScale", 1.5);
     resize(&browser, cx, 500., 400.);
@@ -961,6 +971,7 @@ fn short_command_bar_on_a_scaled_new_tab_has_room_for_a_result(cx: &mut TestAppC
     assert!(empty.bottom() <= px(400.));
     assert!(!browser.view(cx, |v| v.panel.go_enabled()));
     browser.typed(cx, "site");
+    settle_panel(&browser, cx);
     browser.keys(cx, "pagedown");
     visible_row(&browser, cx, "suggestion-7");
     assert!(browser.view(cx, |v| v.panel.go_enabled()));
@@ -1041,18 +1052,27 @@ fn short_command_bar_footer_clicks_reach_each_action_after_resize(cx: &mut TestA
         footer_targets(&browser, cx);
         resize(&browser, cx, 1280., 820.);
         footer_targets(&browser, cx);
-        let [_, wide, _] = ["command-add-label", "command-go-label", "command-go-return"]
-            .map(|id| browser.bounds(cx, id).unwrap());
+        let [_, wide, _] = [
+            "command-add-label",
+            "command-go-label",
+            "command-go-trailing",
+        ]
+        .map(|id| browser.bounds(cx, id).unwrap());
         resize(&browser, cx, 500., 400.);
         let [add, mic, go] = footer_targets(&browser, cx);
         if let Some(label) = browser.bounds(cx, "command-go-label") {
             assert_eq!(go.intersect(&label), label);
         } else {
-            let key = browser.bounds(cx, "command-go-return").unwrap();
+            let key = browser.bounds(cx, "command-go-trailing").unwrap();
             assert_eq!(go.intersect(&key), key);
             let gap = go.left() - mic.right();
             let room = mic.left() - add.right() + go.size.width;
-            assert!(room < wide.size.width + gap * 3. + crate::scale::px(2.));
+            let label_only = crate::primitives::controls::bar_pill_width(
+                crate::scale::points(wide.size.width),
+                false,
+                false,
+            );
+            assert!(room < crate::scale::px(label_only) + gap * 3. + crate::scale::px(2.));
         }
         let url = browser.view(cx, |v| v.panel.chosen().unwrap().url().unwrap().to_owned());
         assert!(url.contains("qv7"));

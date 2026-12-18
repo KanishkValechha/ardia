@@ -150,7 +150,6 @@ fn settings_follow_the_app_appearance_whatever_the_profile_theme(cx: &mut TestAp
     }
 }
 
-#[cfg(target_os = "linux")]
 #[gpui::test]
 fn delete_profile_wraps_inside_the_settings_palette_and_keeps_both_actions_visible(
     cx: &mut TestAppContext,
@@ -159,12 +158,14 @@ fn delete_profile_wraps_inside_the_settings_palette_and_keeps_both_actions_visib
     for (appearance, profile) in [("dark", "light"), ("light", "dark")] {
         let handle = settings_window(cx, appearance, profile);
         let question = crate::settings::delete_profile_question(&"W".repeat(600));
-        let (panel, mut answer) = handle.with_view(cx, |view, window, cx| {
-            (
-                view.look.p.panel,
-                crate::prompt_confirmation(window, cx, &question),
-            )
-        });
+        let (panel, mut answer) = handle
+            .update(cx, |view, window, cx| {
+                (
+                    view.look.p.theme_panel,
+                    crate::prompt_confirmation(window, cx, &question),
+                )
+            })
+            .expect("settings open");
         let mut visual = VisualTestContext::from_window(handle.into(), cx);
         visual.run_until_parked();
         let title = visual.debug_bounds("prompt-title").expect("title");
@@ -271,6 +272,7 @@ fn cached_sidebar_rows_paint_with_the_sidebar_ink(cx: &mut TestAppContext) {
 fn an_active_strip_chip_and_split_chip_keep_readable_titles_on_a_bright_dark_theme(
     cx: &mut TestAppContext,
 ) {
+    let _clock = super::support::SteppedClock::start();
     let browser = Browser::open_with(cx, |host| {
         seed(host, "dark", "dark");
         host.dispatch(Action::UpdateSettings {
@@ -279,7 +281,7 @@ fn an_active_strip_chip_and_split_chip_keep_readable_titles_on_a_bright_dark_the
         });
     });
     let first = browser.new_tab(cx, "https://example.org/");
-    settle(&browser, cx);
+    browser.settle_strip(cx);
     let chip_selector: &'static str =
         Box::leak(format!("strip-title:{}", first.as_str()).into_boxed_str());
     let chip_colors = painted_text_colors(&browser, cx, chip_selector);
@@ -294,7 +296,8 @@ fn an_active_strip_chip_and_split_chip_keep_readable_titles_on_a_bright_dark_the
         ardia_state::model::Orientation::Horizontal,
     );
     browser.activate_tab(cx, &first);
-    settle(&browser, cx);
+    browser.settle_split_motion(cx);
+    browser.settle_strip(cx);
     let split_selector: &'static str =
         Box::leak(format!("strip-split-title:{}", first.as_str()).into_boxed_str());
     let split_colors = painted_text_colors(&browser, cx, split_selector);
@@ -542,22 +545,27 @@ fn settings_and_people_inputs_restyle_when_appearance_changes(cx: &mut TestAppCo
     );
 }
 
-#[cfg(target_os = "linux")]
 #[gpui::test]
 fn close_tabs_wraps_the_warning_in_the_browser_palette(cx: &mut TestAppContext) {
     cx.update(crate::alert::install_prompt_builder);
     for mode in ["dark", "light"] {
         let browser = Browser::open_with(cx, |host| seed(host, mode, mode));
-        let (panel, mut answer) = browser.update(cx, |view, window, cx| {
-            let prompt = crate::host::confirmation_prompt(
-                false,
-                "This window has 27 tabs open in your Private Browsing profile.",
-                "Close All Tabs",
-                "Cancel",
-            );
-            (view.look.p.panel, prompt.show(window, cx, "Close 27 tabs?"))
-        });
-        let mut visual = browser.visual(cx);
+        let (panel, mut answer) = browser
+            .handle
+            .update(cx, |view, window, cx| {
+                let prompt = crate::host::confirmation_prompt(
+                    false,
+                    "This window has 27 tabs open in your Private Browsing profile.",
+                    "Close All Tabs",
+                    "Cancel",
+                );
+                (
+                    view.look.p.theme_panel,
+                    prompt.show(window, cx, "Close 27 tabs?"),
+                )
+            })
+            .expect("browser open");
+        let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
         visual.run_until_parked();
         let detail = visual.debug_bounds("prompt-detail").expect("warning");
         let cancel = visual.debug_bounds("prompt-action-1").expect("Cancel");

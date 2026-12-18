@@ -8,7 +8,7 @@ use crate::media::session::{MediaBook, NowPlaying, Playback, pinned_with_media_c
 const CALL_ACTIONS: [&str; 3] = ["togglemicrophone", "togglecamera", "hangup"];
 const HANG_UP_ACTION: &str = "hangup";
 const MAX_CALL_FRAMES: usize = 16;
-pub const CAPTURE_GAP_MS: f64 = 3_000.0;
+pub const CAPTURE_GAP_WINDOW_MS: f64 = 3_000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallControl {
@@ -131,7 +131,7 @@ impl CallBook {
         let call = self.tabs.entry(tab.clone()).or_default();
         call.capture = capture;
         let gap_from = call.gap_from.take()?;
-        if now_ms - gap_from < CAPTURE_GAP_MS {
+        if now_ms - gap_from < CAPTURE_GAP_WINDOW_MS {
             return None;
         }
         call.since = 0.0;
@@ -349,7 +349,7 @@ mod tests {
         assert!(book.mute(&tab).microphone, "the mute waits out the gap");
         assert!(!book.capture(&tab).calling());
         assert_eq!(
-            book.note_capture(&tab, mic(), 10_000.0 + CAPTURE_GAP_MS - 1.0),
+            book.note_capture(&tab, mic(), 10_000.0 + CAPTURE_GAP_WINDOW_MS - 1.0),
             None,
             "a mic the page reopens within the gap stays muted"
         );
@@ -361,7 +361,7 @@ mod tests {
         book.note_capture(&tab, screen, 20_000.0);
         assert!(!book.capture(&tab).calling(), "sharing alone is no call");
         assert_eq!(
-            book.note_capture(&tab, mic(), 20_000.0 + CAPTURE_GAP_MS),
+            book.note_capture(&tab, mic(), 20_000.0 + CAPTURE_GAP_WINDOW_MS),
             Some(vec!["f1".to_owned()]),
             "a later call starts live, and the frames that held the last one hear so"
         );

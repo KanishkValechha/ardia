@@ -2,35 +2,34 @@ use std::sync::Arc;
 
 use ardia_state::TabId;
 use ardia_state::tabs::Tab;
-use ardia_theme::tokens::{radius, space};
+use ardia_theme::tokens::{opacity, radius, space};
 use gpui::{
-    AnyElement, App, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, prelude::*,
 };
 
 use crate::HostCommand;
 use crate::host::UiHost;
 use crate::host_data::MediaCapture;
-use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::media::call::{CallControl, CallMute};
 use crate::media::mini_player::{mute_title, muted, toggle_mute};
 use crate::media::session::NowPlaying;
-use crate::media::sidebar_player::keyboard_switch;
+use crate::media::sidebar_player::keyboard_button;
 use crate::primitives::a11y::Accessible;
+use crate::primitives::controls::IconButton;
 use crate::primitives::controls::tooltip;
+use crate::primitives::icons::Icon;
 use crate::scale::px;
 use crate::window::chrome::Chrome;
 
 pub const CARD_BUTTON: f32 = 24.0;
 const CARD_GLYPH: f32 = 12.0;
-const LEAVE_WIDTH: f32 = 36.0;
 pub const DEVICE_GAP: f32 = space::XS;
 const GROUP_GAP: f32 = space::L;
 pub const CAPTURE_DOT: f32 = 7.0;
 const RING: f32 = 1.5;
 const LEGIBLE_RED_ON_DARK: f32 = 0.7;
 const LEGIBLE_RED_ON_LIGHT: f32 = 0.42;
-const LIVE_WASH: f32 = 0.6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallButton {
@@ -156,7 +155,6 @@ fn press(
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ink {
-    Plain(Hsla),
     Live,
     Off,
     Alert,
@@ -166,10 +164,6 @@ pub struct Fills {
     pub rest: Hsla,
     pub hover: Hsla,
     pub pressed: Hsla,
-}
-
-fn grey(lightness: f32) -> Hsla {
-    gpui::hsla(0.0, 0.0, lightness, 1.0)
 }
 
 fn shade(color: Hsla, by: f32) -> Hsla {
@@ -203,35 +197,23 @@ impl Ink {
 
     pub fn glyph(self, c: &Chrome) -> Hsla {
         match self {
-            Ink::Plain(color) => color,
             Ink::Live => c.p.icon,
-            Ink::Off if c.p.dark => grey(0.16),
-            Ink::Off => grey(0.98),
-            Ink::Alert => gpui::white(),
+            Ink::Off => c.p.on_go,
+            Ink::Alert => c.p.on_accent,
         }
     }
 
     pub fn fills(self, c: &Chrome) -> Fills {
         match self {
-            Ink::Plain(_) => Fills {
-                rest: gpui::transparent_black(),
-                hover: c.p.toolbar_hover,
-                pressed: c.p.toolbar_pressed,
-            },
             Ink::Live => Fills {
-                rest: c.p.toolbar_hover.opacity(LIVE_WASH),
+                rest: c.p.toolbar_hover.opacity(opacity::MUTED),
                 hover: c.p.toolbar_hover,
                 pressed: c.p.toolbar_pressed,
-            },
-            Ink::Off if c.p.dark => Fills {
-                rest: grey(0.82),
-                hover: grey(0.88),
-                pressed: grey(0.74),
             },
             Ink::Off => Fills {
-                rest: grey(0.42),
-                hover: grey(0.48),
-                pressed: grey(0.34),
+                rest: c.p.go,
+                hover: c.p.go_hover,
+                pressed: c.p.go_pressed,
             },
             Ink::Alert => {
                 let red = Hsla {
@@ -252,9 +234,6 @@ pub struct Face {
     pub icon: &'static str,
     pub tip: &'static str,
     pub note: Option<&'static str>,
-    pub width: f32,
-    pub side: f32,
-    pub glyph: f32,
     pub ink: Ink,
 }
 
@@ -271,45 +250,23 @@ pub fn card_button(
         hover,
         pressed,
     } = face.ink.fills(c);
-    let selector = id.clone();
-    let optical_x = if face.icon == "play.fill" { 1.0 } else { 0.0 };
-    let tip = face.tip;
-    let id = gpui::ElementId::from(gpui::SharedString::from(id));
-    let element = div()
-        .id(id.clone())
-        .a11y_button(tip)
-        .aria_disabled(!enabled)
-        .when_some(face.note, |this, note| {
-            this.aria_description(crate::i18n::shared(note.into()))
-        })
-        .debug_selector(move || selector)
-        .flex_none()
-        .w(px(face.width))
-        .h(px(face.side))
-        .rounded(px(radius::control()))
-        .bg(rest)
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(enabled, |this| {
-            this.hover(move |s| s.bg(hover))
-                .active(move |s| s.bg(pressed))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    run(window, cx);
-                })
-                .tooltip(tooltip(tip.into(), c.p))
-        })
-        .child(div().relative().left(px(optical_x)).child(symbol(
-            c.host.as_ref(),
-            face.icon,
-            face.glyph,
-            face.side,
-            SymbolWeight::Regular,
-            face.ink.glyph(c),
-        )));
-    keyboard_switch(c, id, element, enabled, radius::control(), holds)
+    let glyph = face.ink.glyph(c);
+    let element_id = gpui::ElementId::from(gpui::SharedString::from(id.clone()));
+    let button = IconButton::new(element_id.clone(), Icon::Play, c.p)
+        .symbol(Arc::clone(c.host), face.icon)
+        .square(CARD_BUTTON, radius::control())
+        .glyph(CARD_GLYPH)
+        .color(glyph)
+        .disabled_color(glyph)
+        .fills(hover, pressed)
+        .toggled(Some(rest))
+        .selector(id)
+        .disabled(!enabled)
+        .shrinks_on_press()
+        .label(face.tip)
+        .tooltip(face.note.unwrap_or(face.tip), c.p)
+        .on_click(move |_, window, cx| run(window, cx));
+    keyboard_button(c, element_id, button, enabled, holds)
 }
 
 fn call_face(button: CallButton) -> Face {
@@ -321,13 +278,6 @@ fn call_face(button: CallButton) -> Face {
         } else {
             None
         },
-        width: if button.control == CallControl::HangUp {
-            LEAVE_WIDTH
-        } else {
-            CARD_BUTTON
-        },
-        side: CARD_BUTTON,
-        glyph: CARD_GLYPH,
         ink: Ink::of(button),
     }
 }
@@ -358,9 +308,6 @@ pub fn call_mute_button(c: &Chrome, key: &str, tab: &Tab, enabled: bool) -> AnyE
             },
             tip: mute_title(c, tab),
             note: None,
-            width: CARD_BUTTON,
-            side: CARD_BUTTON,
-            glyph: CARD_GLYPH,
             ink: if off { Ink::Off } else { Ink::Live },
         },
         enabled,
