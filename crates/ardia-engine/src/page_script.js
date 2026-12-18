@@ -58,12 +58,13 @@
         return apply(fn, this, arguments);
       } catch (e) {}
     };
+  const scheduleLater = setTimeout;
   const later = (fn, ms) => {
     let queued = false;
     return () => {
       if (queued) return;
       queued = true;
-      setTimeout(() => {
+      scheduleLater(() => {
         queued = false;
         guard(fn)();
       }, ms);
@@ -210,8 +211,9 @@
 
   const callMute = { audio: false, video: false };
   const callTracks = new Set();
-  const callKinds = new WeakMap();
-  const pageEnabled = new WeakMap();
+  let callBook = null;
+  const openCallBook = () => (callBook ||= { kinds: new WeakMap(), enabled: new WeakMap() });
+  const isCallTrack = (track) => callBook !== null && callBook.kinds.has(track);
   let callTracksReported = false;
   const installCallMute = () => {
     const trackProto = window.MediaStreamTrack && window.MediaStreamTrack.prototype;
@@ -238,14 +240,15 @@
       }
       return live;
     };
-    const silence = (track) => apply(writeEnabled, track, [pageEnabled.get(track) && !callMute[callKinds.get(track)]]);
+    const silence = (track) => apply(writeEnabled, track, [callBook.enabled.get(track) && !callMute[callBook.kinds.get(track)]]);
     const adopt = (track, wanted) => {
-      if (callKinds.has(track)) return;
+      if (isCallTrack(track)) return;
       const kind = apply(kindOf, track, []);
       if (kind !== "audio" && kind !== "video") return;
       liveCallTracks();
-      callKinds.set(track, kind);
-      pageEnabled.set(track, wanted === undefined ? apply(readEnabled, track, []) : wanted);
+      const book = openCallBook();
+      book.kinds.set(track, kind);
+      book.enabled.set(track, wanted === undefined ? apply(readEnabled, track, []) : wanted);
       callTracks.add(new Weak(track));
       silence(track);
       if (callTracksReported) return;
@@ -281,7 +284,7 @@
     if (typeof trackProto.clone === "function")
       trackProto.clone = asNative(trackProto.clone, (target, self, args) => {
         const copy = apply(target, self, args);
-        if (callKinds.has(self)) adopt(copy, pageEnabled.get(self));
+        if (isCallTrack(self)) adopt(copy, callBook.enabled.get(self));
         return copy;
       });
     if (typeof streamProto.clone === "function")
@@ -289,15 +292,15 @@
         const sources = apply(tracksOf, self, []);
         const copy = apply(target, self, args);
         const copies = apply(tracksOf, copy, []);
-        for (let i = 0; i < copies.length; i++) if (sources[i] && callKinds.has(sources[i])) adopt(copies[i], pageEnabled.get(sources[i]));
+        for (let i = 0; i < copies.length; i++) if (sources[i] && isCallTrack(sources[i])) adopt(copies[i], callBook.enabled.get(sources[i]));
         return copy;
       });
     Object.defineProperty(trackProto, "enabled", {
       ...enabled,
-      get: asNative(readEnabled, (target, self, args) => (callKinds.has(self) ? pageEnabled.get(self) : apply(target, self, args))),
+      get: asNative(readEnabled, (target, self, args) => (isCallTrack(self) ? callBook.enabled.get(self) : apply(target, self, args))),
       set: asNative(writeEnabled, (target, self, args) => {
-        if (!callKinds.has(self)) return apply(target, self, args);
-        pageEnabled.set(self, !!args[0]);
+        if (!isCallTrack(self)) return apply(target, self, args);
+        callBook.enabled.set(self, !!args[0]);
         silence(self);
       }),
     });
@@ -852,7 +855,7 @@
 
   const fieldProviderKit = (env) => {
     const { document, send, guard, later, onReady, revealed, addListener, apply, FrameMutationObserver, setTimeout, addEventListener, requestAnimationFrame, isTop } = env;
-    const { charCodeAt, promiseThen, imul, Detector, detect, toRGBA } = env.intrinsics;
+    const { charCodeAt, promiseThen, imul, Detector, detect, toRGBA, Set, WeakSet, WeakMap } = env.intrinsics;
     const USERNAME_TOKEN = /(^|\s)(username|email|webauthn)(\s|$)/i;
     const ONE_TIME_CODE = /(^|\s)one-time-code(\s|$)/i;
     const USERNAME_HINT = /user|e-?mail|login|account/i;
@@ -1163,18 +1166,20 @@
       const field = wants(kind) ? kind : null;
       if (field !== reportedFocus) sendFocus(field);
     });
-    const reportFocusSoon = () => setTimeout(reportFocus, 0);
+    const reportFocusSoon = later(reportFocus, 0);
     const focusQuery = guard((query) => {
       if (!isTop || !config || typeof query !== "string" || !query || query.length > 64) return;
       const kind = loginFieldKind(deepActive(document, 0), revealed());
       sendFocus(wants(kind) ? kind : null, query);
     });
     const focusGained = () => {
+      if (!config) return;
       reportFocus();
       reportFocusSoon();
     };
     const focusLost = guard(() => {
-      if (isTop && config && reportedFocus !== null) sendFocus(null);
+      if (!config) return;
+      if (reportedFocus !== null) sendFocus(null);
       reportFocusSoon();
     });
     const codeKey = (url) => {
@@ -1256,22 +1261,24 @@
     const listen = () => {
       if (listening) return;
       listening = true;
-      watchDocument(document);
+      if (isTop) {
+        watchDocument(document);
+        addEventListener("focus", focusGained, true);
+        addEventListener("blur", focusLost, true);
+        document.addEventListener("focusin", () => findsCodes() && scanSoon(), true);
+        document.addEventListener("load", (e) => findsCodes() && e.target && e.target.localName === "img" && scanSoon(), true);
+        document.addEventListener("visibilitychange", () => findsCodes() && scanSoon());
+        addEventListener("pageshow", (e) => e.isTrusted && e.persisted && forgetFound());
+      }
       document.addEventListener("focusin", updateKey, true);
-      document.addEventListener("focusin", () => findsCodes() && scanSoon(), true);
       document.addEventListener(
         "focusout",
         guard((e) => {
-          setTimeout(() => document.activeElement !== e.target && updateKey(), 0);
+          if (config) setTimeout(() => document.activeElement !== e.target && updateKey(), 0);
         }),
         true,
       );
       document.addEventListener("input", noteInput, true);
-      document.addEventListener("load", (e) => findsCodes() && e.target && e.target.localName === "img" && scanSoon(), true);
-      document.addEventListener("visibilitychange", () => findsCodes() && scanSoon());
-      addEventListener("pageshow", (e) => e.isTrusted && e.persisted && forgetFound());
-      addEventListener("focus", focusGained, true);
-      addEventListener("blur", focusLost, true);
       addEventListener("scroll", () => keyField && requestAnimationFrame(() => (placeKey(), placeHint())), { passive: true, capture: true });
       addEventListener("resize", () => keyField && requestAnimationFrame(() => (placeKey(), placeHint())));
       addEventListener("pagehide", hideHint);
@@ -1347,6 +1354,9 @@
     const Detector = typeof scope.BarcodeDetector === "function" ? scope.BarcodeDetector : null;
     const detect = Detector && Detector.prototype ? Detector.prototype.detect : null;
     return {
+      Set,
+      WeakSet,
+      WeakMap,
       charCodeAt: String.prototype.charCodeAt,
       promiseThen: Promise.prototype.then,
       imul: Math.imul,
@@ -1358,7 +1368,7 @@
   const nativeMutationObserver = window.MutationObserver;
   const nativeAddListener = EventTarget.prototype.addEventListener;
   const fieldIntrinsics = fieldProviderIntrinsics(window);
-  const fieldProviders = fieldProviderKit({
+  const fieldEnvironment = {
     document,
     send,
     guard,
@@ -1373,10 +1383,14 @@
     requestAnimationFrame,
     isTop,
     intrinsics: fieldIntrinsics,
-  });
-  handlers.fieldProvider = fieldProviders.configure;
-  handlers.fieldFocusQuery = (message) => fieldProviders.focusQuery(message && message.query);
-  handlers.fieldProviderHint = fieldProviders.hint;
+  };
+  let fieldProviders;
+  const getFieldProviders = () => (fieldProviders ??= fieldProviderKit(fieldEnvironment));
+  handlers.fieldProvider = (state) => {
+    if (state || fieldProviders) getFieldProviders().configure(state);
+  };
+  handlers.fieldFocusQuery = (message) => fieldProviders?.focusQuery(message && message.query);
+  handlers.fieldProviderHint = (state) => fieldProviders?.hint(state);
   const { addEventListener: listen, removeEventListener: unlisten } = EventTarget.prototype;
   const typedByUser = new WeakSet();
   let revealedField = null;
@@ -1388,7 +1402,6 @@
     '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="2.1"/></svg>';
   const EYE_SLASH =
     '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 3.8A6.6 6.6 0 0 1 8 3.5c4.1 0 6.5 4.5 6.5 4.5a11 11 0 0 1-1.7 2.2M4.3 4.9C2.5 6.1 1.5 8 1.5 8s2.4 4.5 6.5 4.5c1.2 0 2.3-.4 3.2-.9"/><path d="M6.6 6.6a2.1 2.1 0 0 0 2.8 2.8"/><path d="M2 2l12 12"/></svg>';
-  const { hasOwnToggle } = fieldProviders;
   const placeEye = () => {
     if (!eyeHost || !eyeField) return;
     const r = eyeField.getBoundingClientRect();
@@ -1412,6 +1425,7 @@
     revealedField = null;
     if (el.type === "text") el.type = "password";
     if (eyeButton) eyeButton.innerHTML = EYE;
+    syncEyeInput();
   };
   const ensureEye = () => {
     if (eyeHost && eyeHost.isConnected) return;
@@ -1454,7 +1468,7 @@
       if (!(el instanceof HTMLInputElement && isPassword(el)) && !revealedField) setEyeListeners(false);
       return;
     }
-    if (eyeField !== el && hasOwnToggle(el)) return hideEye();
+    if (eyeField !== el && getFieldProviders().hasOwnToggle(el)) return hideEye();
     setEyeListeners(true);
     ensureEye();
     eyeField = el;
@@ -1462,9 +1476,26 @@
     placeEye();
   });
   let eyeListening = false;
+  let eyeInputListening = false;
+  const setEyeInputListener = (on) => {
+    if (on === eyeInputListening) return;
+    eyeInputListening = on;
+    apply(on ? listen : unlisten, window, ["input", onEyeInput, true]);
+  };
+  const syncEyeInput = () => {
+    if (revealedField && revealedField.isConnected === false) conceal();
+    if (eyeField && eyeField.isConnected === false) hideEye();
+    const active = document.activeElement;
+    const focused = active instanceof HTMLInputElement;
+    if (!eyeField && !revealedField && !(focused && isPassword(active))) setEyeListeners(false);
+    setEyeInputListener(focused || !!eyeField || !!revealedField);
+  };
   const onEyeInput = guard((e) => {
     const el = e.target;
-    if (!(el instanceof HTMLInputElement) || !isPassword(el)) return;
+    if (!(el instanceof HTMLInputElement) || !isPassword(el)) {
+      if (!(el instanceof HTMLInputElement) || el !== document.activeElement) syncEyeInput();
+      return;
+    }
     setEyeListeners(true);
     if (!el.value) typedByUser.delete(el);
     else if (e.isTrusted) typedByUser.add(el);
@@ -1479,6 +1510,7 @@
       if (document.activeElement === e.target) return;
       if (revealedField === e.target) conceal();
       updateEye();
+      syncEyeInput();
     }, 0);
   });
   const onEyeKeyDown = (e) => revealedField && e.key === "Enter" && conceal();
@@ -1493,25 +1525,27 @@
     if (on === eyeListening) return;
     eyeListening = on;
     const method = on ? listen : unlisten;
-    apply(method, document, ["focusout", onEyeFocusOut, true]);
     apply(method, document, ["keydown", onEyeKeyDown, true]);
     apply(method, document, ["click", onEyeClick, true]);
     apply(method, window, ["scroll", onEyeScroll, { passive: true, capture: true }]);
     apply(method, window, ["resize", onEyeResize]);
   };
-  document.addEventListener("input", onEyeInput, true);
+  if (typeof HTMLInputElement === "function") syncEyeInput();
   addEventListener("submit", conceal, true);
   addEventListener("pagehide", conceal, true);
-  document.addEventListener(
+  addEventListener(
     "focusin",
+    guard(() => {
+      syncEyeInput();
+      if (eyeListening || (eyeInputListening && isPassword(document.activeElement))) updateEye();
+    }),
+    true,
+  );
+  addEventListener(
+    "focusout",
     guard((e) => {
-      const el = e.target instanceof HTMLInputElement ? e.target : document.activeElement;
-      if (el instanceof HTMLInputElement && isPassword(el)) {
-        setEyeListeners(true);
-        updateEye();
-      } else if (eyeListening) {
-        updateEye();
-      }
+      if (eyeListening) onEyeFocusOut(e);
+      if (eyeInputListening) syncEyeInput();
     }),
     true,
   );
@@ -1983,17 +2017,14 @@
       }),
       true,
     );
-    addEventListener(
-      "click",
-      guard((e) => {
-        const shown = peeked;
-        if (!shown || !e.isTrusted || timeStamp(e) !== shown.stamp || !apply(includes, apply(composedPath, e, []), [shown.link])) return;
-        peeked = null;
-        apply(preventDefault, e, []);
-        apply(stopImmediatePropagation, e, []);
-      }),
-      true,
-    );
+    const consumePeekClick = guard((e) => {
+      const shown = peeked;
+      if (!shown || timeStamp(e) !== shown.stamp || !apply(includes, apply(composedPath, e, []), [shown.link])) return false;
+      peeked = null;
+      apply(preventDefault, e, []);
+      apply(stopImmediatePropagation, e, []);
+      return true;
+    });
     const defaultPrevented = getter(Event.prototype, "defaultPrevented");
     const scheduleTimeout = window.setTimeout;
     const carriesUrl = (url) => apply(test, /[?&][^=&#]*=(https?(:|%3A)(\/\/|%2F%2F))/i, [url]);
@@ -2053,41 +2084,48 @@
         noteOpening(url, cancelled, mouse);
       }
     };
-    addEventListener(
-      "click",
-      guard((e) => {
-        const site = siteClick;
-        siteClick = null;
-        if (!e.isTrusted || button(e) !== 0 || altKey(e) || shiftKey(e) || metaKey(e) || ctrlKey(e)) return;
-        const hit = linkAt(e);
-        noteAppLinkTab(e, hit);
-        if (!peekable(hit)) return;
-        const path = apply(composedPath, e, []);
-        const forSite = !!site && timeStamp(e) === site.stamp && apply(includes, path, [site.link]);
-        const link = forSite ? site.link : hit.link;
-        const click = { event: e, notedBefore: openingsNoted, openedWindow: null };
-        clickInFlight = click;
-        let decided = false;
-        const decide = guard((ev) => {
-          if (ev !== e || decided) return;
+    const noteLinkClick = guard((e) => {
+      const site = siteClick;
+      siteClick = null;
+      if (button(e) !== 0 || altKey(e) || shiftKey(e) || metaKey(e) || ctrlKey(e)) return;
+      const hit = linkAt(e);
+      noteAppLinkTab(e, hit);
+      if (!peekable(hit)) return;
+      const path = hit.path;
+      const forSite = !!site && timeStamp(e) === site.stamp && apply(includes, path, [site.link]);
+      const link = forSite ? site.link : hit.link;
+      const click = { event: e, notedBefore: openingsNoted, openedWindow: null };
+      clickInFlight = click;
+      let decided = false;
+      const decide = guard((ev) => {
+        if (ev !== e || decided) return;
+        decided = true;
+        if (clickInFlight === click) clickInFlight = null;
+        if (forSite && replacesPage(link)) return peekSiteLink(e, link);
+        noteNewTabLink(e, link, click);
+      });
+      apply(listen, window, ["click", decide]);
+      apply(scheduleTimeout, window, [
+        guard(() => {
+          apply(unlisten, window, ["click", decide]);
+          if (decided) return;
           decided = true;
           if (clickInFlight === click) clickInFlight = null;
-          if (forSite && replacesPage(link)) return peekSiteLink(e, link);
+          if (forSite && replacesPage(link)) return trace("the click never reached the window", {});
           noteNewTabLink(e, link, click);
-        });
-        apply(listen, window, ["click", decide]);
-        apply(scheduleTimeout, window, [
-          guard(() => {
-            apply(unlisten, window, ["click", decide]);
-            if (decided) return;
-            decided = true;
-            if (clickInFlight === click) clickInFlight = null;
-            if (forSite && replacesPage(link)) return trace("the click never reached the window", {});
-            noteNewTabLink(e, link, click);
-          }),
-          0,
-        ]);
-      }),
+        }),
+        0,
+      ]);
+    });
+    addEventListener(
+      "click",
+      (e) => {
+        if (!e.isTrusted) {
+          siteClick = null;
+          return;
+        }
+        if (!consumePeekClick(e)) noteLinkClick(e);
+      },
       true,
     );
     const userActivationOf = window.Navigator && Object.getOwnPropertyDescriptor(Navigator.prototype, "userActivation");
@@ -2113,7 +2151,16 @@
           if (peekable({ link, url, path: [link] })) noteOpening(url);
         });
       });
+      const isLink = (el) => {
+        try {
+          const name = localName(el);
+          return name === "a" || name === "area";
+        } catch {
+          return false;
+        }
+      };
       const click = asNative(clickDescriptor.value, (target, self, args) => {
+        if (!isLink(self)) return apply(target, self, args);
         const settle = watchScriptedLinkClick(self);
         try {
           return apply(target, self, args);
@@ -2166,7 +2213,6 @@
       Object.defineProperty(window, "open", { ...openDescriptor, value: open });
     }
     addEventListener("pageshow", guard((e) => e.isTrusted && persisted(e) && send("peekHello", {})));
-    addEventListener("pagehide", guard((e) => e.isTrusted && send("peekGone", {})));
   } catch (e) {}
 
   try {
@@ -2449,11 +2495,15 @@
   const pointerLockGetter = documentGetter("pointerLockElement");
   const fullscreenGetter = documentGetter("fullscreenElement");
   const holds = (get) => !!(get && apply(get, document, []));
+  let hadExclusive = false;
   const tellExclusive = guard((e) => {
     if (!e.isTrusted) return;
     const pointerLock = holds(pointerLockGetter);
-    send("exclusive", { held: pointerLock || holds(fullscreenGetter), pointerLock });
+    const held = pointerLock || holds(fullscreenGetter);
+    hadExclusive ||= held;
+    send("exclusive", { held, pointerLock });
   });
+  addEventListener("pagehide", guard((e) => e.isTrusted && hadExclusive && send("peekGone", {})));
   document.addEventListener("pointerlockchange", tellExclusive);
   document.addEventListener("fullscreenchange", tellExclusive);
   const documentHasFocus = Document.prototype.hasFocus;

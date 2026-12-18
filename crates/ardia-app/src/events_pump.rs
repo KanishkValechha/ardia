@@ -1503,6 +1503,7 @@ impl AppCoordinator {
                 ardia_engine::ServiceTopic::ExtensionsAction => {
                     if self.extension_action_needs_list(&service) {
                         self.extensions_changed(service.profile.as_deref());
+                        self.mark_dirty();
                     } else {
                         self.extension_actions_changed();
                     }
@@ -1970,6 +1971,9 @@ impl AppCoordinator {
         let (chosen, left_closed, trigger) = {
             let mut bridge = self.bridge.lock();
             let previous = bridge.engine_active.insert(window.clone(), tab);
+            if previous != Some(tab) {
+                self.require_reconcile();
+            }
             let inserted = bridge.strip_follow.take_inserted(tab, now);
             if bridge.strip_follow.is_echo(&window, tab, now) || previous == Some(tab) {
                 return;

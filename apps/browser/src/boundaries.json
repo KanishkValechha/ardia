@@ -266,9 +266,11 @@
     {
       "id": "chromium-page-message:theme",
       "source": "page",
-      "guard": "Main frame only; colour string parsed as a colour for the toolbar tint. On Windows the theme sampler runs in the ardia-links isolated world and reports over the ardiaPeekSend binding: PageLinks::Heard drops a payload over 64 KiB before parsing, takes only the primary main frame's report, keeps only an #RRGGBB colour with a meta, header or background source, ignores a malformed report, clears the sample only on an explicit null colour and source, and TabState keeps the sample only for the document that sent it",
+      "guard": "Main frame only. On Windows the outermost frame's sampler runs in ISOLATED_WORLD_ID_ARDIA_PAGE. WinPageAgent caps ardiaPeekSend at 64 KiB of UTF-8 and sends through the frame's associated Mojo interface PageLinksHost. PageLinks::Heard checks the size again before parsing and accepts theme reports only from the active primary main frame of a watched tab on HTTP, HTTPS or file. It keeps only an #RRGGBB colour with a meta, header or background source, ignores malformed reports and clears the sample only on an explicit null colour and source. TabState keeps the sample only for the document that sent it",
       "checks": [
         "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc",
+        "scripts/windows/engine/src/ardia/win/renderer/win_page_agent.cc",
+        "scripts/windows/engine/src/ardia/win/page_links_session.cc",
         "scripts/windows/engine/src/ardia/win/page_links.cc",
         "scripts/windows/engine/src/ardia/win/page_theme.h",
         "scripts/windows/engine/tests/page_theme_test.cc",
@@ -561,10 +563,19 @@
     {
       "id": "page-script-listener-count:page_script.js",
       "source": "page",
-      "guard": "Every listener in the page script; each event type has its own row. The count changes when a listener is added, so a new one gets reviewed",
-      "count": 68,
+      "guard": "Page script listener calls excluding aliases supplied through object arguments. Each event type has its own row.",
+      "count": 62,
       "checks": [
         "packages/ardiacore/ios/page_script.js"
+      ]
+    },
+    {
+      "id": "page-script-listener-count:page_script.js#object-arguments",
+      "source": "page",
+      "guard": "Listener aliases supplied through object arguments, including the deferred field provider. Each event type has its own row.",
+      "count": 6,
+      "checks": [
+        "packages/ardiacore/ios/page_script.js#fieldEnvironment"
       ]
     },
     {
@@ -1770,13 +1781,13 @@
       "count": 1
     },
     {
-      "id": "rust-webkit-handler:ardia-webkit/src/services.rs",
+      "id": "rust-webkit-handler:ardia-webkit/src/services/macos.rs",
       "source": "page",
       "guard": "The autofill and services handler: forward parses the body with message_json (at most 64 KiB) and parse_body, takes only OWNED_KINDS unless it came through the autofill world, routes each kind only to the tab that owns the web view (owner_of), and validates pip messages through webkit::media::pip_report so active is a boolean and ended/unloaded are absent or booleans before mutating AutoPip or media.book",
       "checks": [
-        "crates/ardia-webkit/src/services.rs#pub fn parse_body",
-        "crates/ardia-webkit/src/services.rs#pub const OWNED_KINDS",
-        "crates/ardia-webkit/src/services.rs#fn forward(",
+        "crates/ardia-webkit/src/services/mod.rs#pub fn parse_body",
+        "crates/ardia-webkit/src/services/mod.rs#pub const OWNED_KINDS",
+        "crates/ardia-webkit/src/services/macos.rs#fn forward(",
         "crates/ardia-webkit/src/media.rs#pub fn pip_report",
         "crates/ardia-app/src/webkit/media.rs#hostile_pip_ended_and_unloaded_messages_do_not_mutate_state"
       ],
