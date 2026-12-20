@@ -69,6 +69,7 @@ use std::io::Cursor;
 use std::ops;
 use std::time::Duration;
 use std::{
+    cell::Cell,
     ffi::OsString,
     fmt::{self, Debug},
     ops::Range,
@@ -119,6 +120,17 @@ impl WindowVisibility {
     pub fn is_visible(self) -> bool {
         self == Self::Visible
     }
+}
+
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PresentationHealth {
+    pub key: bool,
+    pub main: bool,
+    pub on_screen: bool,
+    pub display_link_attached: bool,
+    pub drawables_parked: bool,
+    pub pending_presents: u32,
 }
 
 /// A change to the connected displays, reported through
@@ -1421,6 +1433,16 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         serde_json::Value::Null
     }
     #[allow(missing_docs)]
+    fn presentation_health(&self) -> PresentationHealth {
+        let active = self.is_active();
+        PresentationHealth {
+            key: active,
+            main: active,
+            on_screen: self.visibility().is_visible(),
+            ..PresentationHealth::default()
+        }
+    }
+    #[allow(missing_docs)]
     fn begin_material_motion(&self) {}
     #[allow(missing_docs)]
     fn continue_gesture_motion(&self) {}
@@ -1719,6 +1741,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// system. Zero on platforms without such regions.
     fn insets(&self) -> WindowInsets {
         WindowInsets::default()
+    }
+
+    #[allow(missing_docs)]
+    fn on_display_time(
+        &self,
+        _callback: Arc<dyn Fn(usize, Duration) + Send + Sync>,
+    ) -> Option<Rc<Cell<Option<usize>>>> {
+        None
     }
 
     /// Sets the callback that receives this window's input latency samples on

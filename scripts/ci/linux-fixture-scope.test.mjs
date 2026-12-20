@@ -262,27 +262,66 @@ test("linux-fixtures.sh splits patches-build-tests per file, ardiacore-desktop-t
   assert.doesNotMatch(run2.stdout, /ardiacore-linux-bootstrap/);
 });
 
-test("all six Linux fixture shards partition the full task list and preserve unittest discovery", () => {
+test("batched Linux fixtures run every listed method once and reuse class setup", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "linux-fixture-methods-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, "engine/ardiacore-linux/tests");
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(join(root, "scripts/engine"), { recursive: true });
+  const script = join(root, "scripts/engine/linux-fixtures.sh");
+  copyFileSync(join(REPO, "scripts/engine/linux-fixtures.sh"), script);
+  for (const name of ["test_import", "test_page_state"]) {
+    writeFileSync(join(dir, `${name}.py`), `import unittest
+class Cases(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with open("calls", "a") as log:
+            print(__name__, file=log)
+    def setUp(self):
+        with open("calls", "a") as log:
+            print(self.id(), file=log)
+    def test_a(self): pass
+    def test_b(self): pass
+    def test_c(self): pass
+    def test_d(self): pass
+`);
+  }
+  const run = spawnSync("bash", [script, "--jobs", "2", "--logs", join(root, "logs")], { encoding: "utf8" });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n");
+  const expected = ["test_import", "test_import", "test_page_state"];
+  for (const name of ["test_import", "test_page_state"]) {
+    for (const method of "abcd") expected.push(`${name}.Cases.test_${method}`);
+  }
+  assert.deepEqual(calls.sort(), expected.sort());
+});
+
+test("all ten Linux fixture shards partition the full task list and preserve unittest discovery", () => {
   const list = (...args) => {
     const run = spawnSync("bash", ["scripts/engine/linux-fixtures.sh", "--list", ...args], { cwd: REPO, encoding: "utf8" });
     assert.equal(run.status, 0, run.stderr);
     return run.stdout.trim().split("\n").filter(Boolean);
   };
   const full = list();
-  const shards = Array.from({ length: 6 }, (_, i) => list("--shard", `${i + 1}/6`));
+  const shards = Array.from({ length: 10 }, (_, i) => list("--shard", `${i + 1}/10`));
   assert.deepEqual(shards.flat().sort(), [...full].sort());
   assert.equal(new Set(full.map((row) => row.split(" ")[1])).size, full.length);
-  assert.equal(shards.filter((rows) => rows.some((row) => row.endsWith(" test_sync") || row.endsWith(" test_live"))).length, 1);
-  assert.ok(shards[5].some((row) => row.endsWith(" test_sync")));
-  assert.ok(shards[5].some((row) => row.endsWith(" test_live")));
+  assert.ok(shards.every((rows) => rows.length));
+  const imports = shards.filter((rows) => rows.some((row) => row.includes(" test_import.")));
+  assert.equal(imports.length, 2);
+  assert.ok(!imports.flat().some((row) => / test_(document_close\.|media_policy$)/.test(row)));
+  assert.ok(shards.at(-1).some((row) => row.includes(" test_sync.")));
+  assert.ok(shards.at(-1).some((row) => row.endsWith(" test_live")));
+  assert.ok(!shards.slice(0, -1).flat().some((row) => / test_(sync|live)(\.|$)/.test(row)));
   assert.ok(shards[0].some((row) => row.startsWith("node ardiacore-linux-bootstrap ")));
-  assert.equal(shards.filter((rows) => rows.some((row) => row.includes(" test_import."))).length, 3);
-  assert.ok(full.some((row) => row.endsWith(" test_import_zen")));
+  for (const prefix of ["test_import.ReaderTests.", "test_utility_close.", "test_cli_track_c.", "test_documents."]) {
+    assert.ok(shards.filter((rows) => rows.some((row) => row.includes(` ${prefix}`))).length > 1, prefix);
+  }
   for (const [dir, modules, depth] of [
-    ["engine/ardiacore-linux/tests", ["test_import", "test_import_followups"], 2],
+    ["engine/ardiacore-linux/tests", ["test_import", "test_import_followups", "test_import_zen", "test_documents", "test_utility_close", "test_sync", "test_page_state", "test_page_host_join", "test_document_close", "test_hand_off"], 3],
     ["engine/patches/build/tests", ["test_linux_engine"], 2],
     ["engine/ardiacore-desktop/tests", ["test_shared_ops"], 3],
-    ["engine/chromium/src/chrome/browser/ardia/tests", ["test_cli_media_lean", "test_cli_fastpaths", "test_cli_agentic_track_b"], 3],
+    ["engine/chromium/src/chrome/browser/ardia/tests", ["test_cli_media_lean", "test_cli_fastpaths", "test_cli_agentic_track_b", "test_cli_track_c"], 3],
   ]) {
     const targets = full.map((row) => row.split(" ")[2]).filter((target) => modules.includes(target.split(".")[0]));
     assert.ok(targets.every((target) => target.split(".").length === depth && !target.endsWith(".py")));
@@ -302,4 +341,52 @@ assert expected and expected == actual, (expected, actual)
 `, modules.join(" "), ...targets], { cwd: join(REPO, dir), encoding: "utf8" });
     assert.equal(check.status, 0, check.stderr);
   }
+});
+
+test("linux-fixtures.sh --pure-python passes only for AST-verified pure-Python text tests and linux-engine-fixtures.yml skips apt only then", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "linux-fixtures-pure-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "scripts/engine"), { recursive: true });
+  copyFileSync(join(REPO, "scripts/engine/linux-fixtures.sh"), join(root, "scripts/engine/linux-fixtures.sh"));
+  const put = (path, text) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  };
+  put("engine/ardiacore-linux/tests/test_text_a.py", "import pathlib, re, unittest\nfrom support import LINUX, between\nclass T(unittest.TestCase):\n    def test_a(self): pass\n");
+  put("engine/ardiacore-linux/tests/test_text_b.py", "import json, unittest\nclass T(unittest.TestCase):\n    def test_b(self): pass\n");
+  put("engine/ardiacore-linux/tests/test_subproc.py", "import subprocess, unittest\nclass T(unittest.TestCase):\n    def test_s(self): pass\n");
+  put("engine/ardiacore-linux/tests/test_cpp.py", "import unittest\nfrom support import run_ok_program\nclass T(unittest.TestCase):\n    def test_c(self): pass\n");
+  put("engine/ardiacore-linux/tests/test_sys.py", "import os, unittest\nclass T(unittest.TestCase):\n    def test_x(self): os.system('true')\n");
+  put("engine/ardiacore-linux/tests/test_broken.py", "def broken(:\n");
+  put("engine/ardiacore-linux/tests/ok.test.mjs", "import test from 'node:test';\n");
+  const check = (only, cwd = root) =>
+    spawnSync("bash", [join(cwd, "scripts/engine/linux-fixtures.sh"), "--pure-python", "--only", only], { cwd, encoding: "utf8" }).status;
+  assert.equal(check("engine/ardiacore-linux/tests/test_text_a.py"), 0);
+  assert.equal(check("engine/ardiacore-linux/tests/test_text_a.py,engine/ardiacore-linux/tests/test_text_b.py"), 0);
+  for (const bad of [
+    "engine/ardiacore-linux/tests/test_subproc.py",
+    "engine/ardiacore-linux/tests/test_cpp.py",
+    "engine/ardiacore-linux/tests/test_sys.py",
+    "engine/ardiacore-linux/tests/test_broken.py",
+    "engine/ardiacore-linux/tests/ok.test.mjs",
+    "engine/ardiacore-linux/tests/missing.py",
+    "engine/ardiacore-linux/tests/test_text_a.py,engine/ardiacore-linux/tests/test_cpp.py",
+  ]) {
+    assert.equal(check(bad), 1, bad);
+  }
+  assert.equal(check("engine/ardiacore-linux/tests/test_tab_wake.py,engine/ardiacore-linux/tests/test_shell_curtain.py", REPO), 0);
+  for (const native of [
+    "engine/ardiacore-linux/tests/test_cast.py",
+    "engine/ardiacore-linux/tests/test_page_keys.py",
+    "engine/ardiacore-linux/tests/test_app_host.py",
+    "engine/ardiacore-linux/tests/test_import.py",
+    "engine/ardiacore-linux/tests/test_sync.py",
+    "engine/ardiacore-linux/tests/bootstrap.test.mjs",
+  ]) {
+    assert.equal(check(native, REPO), 1, native);
+  }
+  const workflow = readFileSync(join(REPO, ".github/workflows/linux-engine-fixtures.yml"), "utf8");
+  assert.match(workflow, /echo "need_apt=\$need_apt"/);
+  assert.match(workflow, /id: linux-setup\n {8}if: steps\.shard-needs\.outputs\.need_apt == 'true'/);
+  assert.match(workflow, /name: Stock Chromium\n {8}if: steps\.shard-needs\.outputs\.need_apt == 'true'/);
 });
