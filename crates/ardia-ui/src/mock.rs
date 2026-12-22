@@ -1,4 +1,5 @@
 mod extensions;
+pub(crate) mod keyboard;
 mod menus;
 
 use std::collections::{HashMap, HashSet};
@@ -179,6 +180,7 @@ pub enum HostCall {
         pinned: bool,
     },
     CloseExtensionPopup(WindowId),
+    FocusExtensionView(WindowId, ardia_engine::ViewToken),
     RemoveExtension {
         window: WindowId,
         extension: String,
@@ -307,7 +309,7 @@ pub enum HostCall {
 }
 
 type PopupRecord = (String, String, usize, (f32, f32), Option<f32>, bool);
-type SidePanelRecord = (String, String, Option<Arc<Image>>, usize);
+type SidePanelRecord = (String, String, Option<Arc<Image>>, usize, u64);
 
 pub struct HookAsk {
     pub id: String,
@@ -344,6 +346,7 @@ pub struct Staged {
 #[derive(Default)]
 struct Recorded {
     tracks_page_slots: bool,
+    page_views_never_attach: bool,
     window_corner: Option<crate::host::WindowCorner>,
     editing_pages: HashMap<TabId, Option<bool>>,
     page_slots: Vec<(TabId, ardia_engine::Rect)>,
@@ -396,6 +399,7 @@ struct Recorded {
     devtools_sizes: Vec<[f32; 2]>,
     page_focus_refused: std::collections::HashSet<TabId>,
     page_focus_asks: Vec<TabId>,
+    keyboard: keyboard::KeyboardHolder,
     pages_to_refocus: Vec<(WindowId, TabId)>,
     page_frames: HashMap<TabId, ardia_engine::PageFrame>,
     page_overlays: HashMap<TabId, crate::window::page_overlays::PageOverlay>,
@@ -505,6 +509,12 @@ impl MockUiHost {
 
     pub fn enable_page_slots(&self) {
         self.recorded.lock().tracks_page_slots = true;
+    }
+
+    pub fn enable_viewless_page_slots(&self) {
+        let mut recorded = self.recorded.lock();
+        recorded.tracks_page_slots = true;
+        recorded.page_views_never_attach = true;
     }
 
     pub fn mounted_viewports(&self, window: &WindowId) -> Vec<TabId> {
@@ -870,6 +880,11 @@ impl MockUiHost {
 
     pub fn set_live(&self, live: ardia_state::live::LiveState) {
         self.stage(|staged| staged.live = Some(Arc::new(live)));
+    }
+
+    pub fn sync_live(&self, live: ardia_state::live::LiveState) {
+        self.recorded.lock().staged.live = Some(Arc::new(live));
+        self.signal.emit(crate::host_data::HostTopics::PEOPLE);
     }
 
     #[cfg(test)]
@@ -1968,6 +1983,10 @@ impl UiHost for MockUiHost {
         self.recorded.lock().tracks_page_slots
     }
 
+    fn page_views_never_attach(&self) -> bool {
+        self.recorded.lock().page_views_never_attach
+    }
+
     fn set_mounted_viewports(&self, window: WindowId, tabs: Vec<TabId>) {
         let mut recorded = self.recorded.lock();
         if tabs.is_empty() {
@@ -2028,6 +2047,7 @@ impl UiHost for MockUiHost {
     }
 
     fn take_keyboard_from_page(&self, window: AnyWindowHandle) {
+        self.recorded.lock().keyboard = keyboard::KeyboardHolder::Ardia;
         self.record(HostCall::TakeKeyboardFromPage(window.window_id()));
     }
 
@@ -2035,6 +2055,7 @@ impl UiHost for MockUiHost {
         let (page, refused) = {
             let mut recorded = self.recorded.lock();
             recorded.page_focus_asks.push(tab_id.clone());
+            recorded.keyboard = keyboard::KeyboardHolder::Page;
             let (page, _) = *recorded.views.get(&tab_id)?;
             (page, recorded.page_focus_refused.contains(&tab_id))
         };
@@ -2105,6 +2126,9 @@ impl UiHost for MockUiHost {
                     self.signal.emit(HostTopics::EXTENSIONS);
                 }
             }
+            ExtensionCommand::FocusExtensionView(on, view) => {
+                self.record(HostCall::FocusExtensionView(on, view))
+            }
             ExtensionCommand::Remove {
                 window,
                 extension_id,
@@ -2167,13 +2191,13 @@ impl UiHost for MockUiHost {
     fn search_suggestions(
         &self,
         _profile_id: ardia_state::ProfileId,
-        url: String,
+        request: ardia_state::omnibox::SuggestRequest,
     ) -> futures::channel::oneshot::Receiver<Option<String>> {
         let (answer, reply) = futures::channel::oneshot::channel();
-        self.recorded
-            .lock()
-            .suggestion_asks
-            .push(SuggestionAsk { url, answer });
+        self.recorded.lock().suggestion_asks.push(SuggestionAsk {
+            url: request.into_url(),
+            answer,
+        });
         reply
     }
 
@@ -2300,13 +2324,14 @@ impl UiHost for MockUiHost {
     }
 
     fn side_panel(&self, window_id: &WindowId) -> Option<crate::host_data::SidePanelView> {
-        let (extension_id, title, icon, view) =
+        let (extension_id, title, icon, view, opened) =
             self.recorded.lock().side_panels.get(window_id).cloned()?;
         Some(crate::host_data::SidePanelView {
             extension_id,
             title,
             icon,
             view: (view != 0).then_some(NativeViewHandle(view as *mut c_void)),
+            opened,
         })
     }
 

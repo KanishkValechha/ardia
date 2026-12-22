@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { homedir, hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -26,14 +26,14 @@ mkdirSync(join(repo, "scripts", "agent"), { recursive: true });
 mkdirSync(join(repo, "crates", "ardia-ui", "src"), { recursive: true });
 mkdirSync(bin);
 mkdirSync(locks);
-for (const name of ["run", "locked", "ci-status", "warm-main", "warm-main-lib.mjs"]) copyFileSync(join(here, name), join(repo, "scripts", "agent", name));
+for (const name of ["run", "locked", "ci-status", "warm-main", "warm-main-lib.mjs", "build-folders", "build-folders-lib.mjs", "disk-guard.mjs", "free-space.mjs"]) copyFileSync(join(here, name), join(repo, "scripts", "agent", name));
 copyFileSync(join(here, "..", "gpui-checks.sh"), join(repo, "scripts", "gpui-checks.sh"));
 writeFileSync(join(repo, "scripts", "agent", "pick-host"), `#!/bin/bash\necho "$PICK_HOSTS" >> "${pickLog}"\necho "\${FAKE_PICK:-localhost}"\n`);
 chmodSync(join(repo, "scripts", "agent", "pick-host"), 0o755);
 mkdirSync(join(repo, "scripts", "lib"), { recursive: true });
 copyFileSync(join(here, "..", "lib", "current-copy.sh"), join(repo, "scripts", "lib", "current-copy.sh"));
 copyFileSync(join(here, "..", "lib", "runtime-shaders.sh"), join(repo, "scripts", "lib", "runtime-shaders.sh"));
-for (const name of ["warm-seed.sh", "worktree-deps.mjs", "worktree-push.mjs"]) copyFileSync(join(here, "..", "lib", name), join(repo, "scripts", "lib", name));
+for (const name of ["warm-seed.sh", "worktree-deps.mjs", "worktree-push.mjs", "unique-blocks.py"]) copyFileSync(join(here, "..", "lib", name), join(repo, "scripts", "lib", name));
 writeFileSync(join(repo, "Cargo.toml"), "[workspace]\n");
 writeFileSync(join(repo, ".gitignore"), "/target\n");
 writeFileSync(join(repo, "crates", "ardia-ui", "Cargo.toml"), "[package]\n");
@@ -120,7 +120,7 @@ chmodSync(join(bin, "pmset"), 0o755);
 
 let caches = 0;
 function env(extra = {}) {
-  const out = { ...process.env, PATH: `${bin}:${process.env.PATH}`, AC_LOCK_ROOT: locks, AC_CARGO_BUILD_SLOTS: "1", AC_CARGO_CHECK_SLOTS: "1", RUSTC_WRAPPER: "", ARDIA_WARM_SEED: "0", FAKE_POWER: "AC Power", AC_RUN_MIN_FREE_GB: "0", AC_RUN_FIRST_POLL: "0", AC_RUN_POLL: "0", AC_CI_CACHE: join(scratch, `ci-cache-${++caches}`), AC_CI_POLL: "1", AC_CI_IDLE_EXIT: "3", AC_OWNER_MAC_MARKER: join(scratch, "no-owner-mac"), AC_RUN_HOSTS: "", ...extra };
+  const out = { ...process.env, PATH: `${bin}:${process.env.PATH}`, AC_CARGO_FLOOR_GB: "0", AC_LOCK_ROOT: locks, AC_CARGO_BUILD_SLOTS: "1", AC_CARGO_CHECK_SLOTS: "1", RUSTC_WRAPPER: "", ARDIA_WARM_SEED: "0", FAKE_POWER: "AC Power", AC_RUN_MIN_FREE_GB: "0", AC_RUN_FIRST_POLL: "0", AC_RUN_POLL: "0", AC_CI_CACHE: join(scratch, `ci-cache-${++caches}`), AC_CI_POLL: "1", AC_CI_IDLE_EXIT: "3", AC_OWNER_MAC_MARKER: join(scratch, "no-owner-mac"), AC_RUN_HOSTS: "", ...extra };
   for (const name of ["AC_LOCKED_HELD", "AC_LOCKED_INNER", "AC_LOCKED_AS", "AC_LOCKED_DEADLINE", "AC_LOCKED_CARGO_SLOT", "AC_LOCKED_STARTED", "AC_LOCKED_QUIET_BUSY", "CI", "GPUI_CHECKS_HERE", "ARDIA_AGENT_GUARDS", "AC_RUN_REMOTE_REPO", "PICK_HOSTS", "GIT_SSH_COMMAND", "GIT_SSH"]) {
     if (!(name in extra)) delete out[name];
   }
@@ -968,22 +968,8 @@ test("on Windows the Agent check workflow uses the MSVC toolchain, lld-link, and
   assert.match(stepWith(/Add-MpPreference/), /if: runner\.os == 'Windows'/);
 });
 
-test("windows restores gpui.yml's Windows Cargo cache read-only, with the same paths and key prefix", () => {
-  const gpui = readFileSync(join(here, "..", "..", ".github", "workflows", "gpui.yml"), "utf8");
-  const windowsJob = gpui.match(/^  windows-build:\n(?:(?!^  [a-z-]+:\n).*\n)*/m)[0];
-  const prefix = windowsJob.match(/cache_prefix: (\S+)/)[1];
-  assert.equal(windowsJob.includes("cache_path:"), false, "gpui.yml's Windows job saves rust-env's default paths");
-  const rustEnv = readFileSync(join(here, "..", "..", ".github", "actions", "rust-env", "action.yml"), "utf8");
-  const defaultPaths = rustEnv.match(/  cache_path:\n    default: \|\n((?:      .+\n)+)/)[1].split("\n").map((line) => line.trim()).filter(Boolean);
-  const keyStep = stepWith(/id: windows-cache\n/);
-  assert.match(keyStep, /if: inputs\.runner == 'windows'\n/);
-  assert.match(keyStep, new RegExp(`prefix=${prefix}-rust-\\$\\{channel:-default\\}-main"`));
-  const restore = stepWith(/steps\.windows-cache\.outputs\.prefix/);
-  assert.match(restore, /uses: actions\/cache\/restore@/);
-  assert.match(restore, /if: inputs\.runner == 'windows'\n/);
-  const paths = restore.match(/path: \|\n((?:            .+\n)+)/)[1].split("\n").map((line) => line.trim()).filter(Boolean);
-  assert.deepEqual(paths, defaultPaths);
-  assert.match(restore, /restore-keys: \|\n\s+\$\{\{ steps\.windows-cache\.outputs\.prefix \}\}-\$\{\{ hashFiles\('rust-toolchain\.toml', 'Cargo\.lock'\) \}\}-\n\s+\$\{\{ steps\.windows-cache\.outputs\.prefix \}\}-$/);
+test("windows skips dead Blacksmith cache restores and agent-check never writes a cache", () => {
+  assert.doesNotMatch(workflowText, /id: windows-cache\b|gpui-windows-v4-rust-/, "GitHub-hosted agent-check skips Blacksmith-only Windows caches");
   assert.doesNotMatch(workflowText, /actions\/cache\/save@|rust-cache-save/, "the Agent check workflow never writes a cache");
   assert.match(stepWith(/steps\.cargo-cache\.outputs\.main/), /if: runner\.os != 'Windows'/, "the macOS and Linux cache restore stays off Windows");
   assert.match(stepWith(/xcode-cache-build\.sh/), /if: runner\.os == 'macOS'/);
@@ -1012,4 +998,77 @@ test("--host honours the caller's ARDIA_WARM_SEED=0 on the other Mac and seeds i
   const seeded = spawnSync(runScript, ["--host", "mini7", "--", "true"], { cwd: repo, env: env({ ARDIA_WARM_ROOT: warmRoot, ARDIA_WARM_SEED: "1" }), encoding: "utf8", timeout: 60_000 });
   assert.equal(seeded.status, 0, seeded.stderr);
   assert.equal(readFileSync(join(slotTarget, "debug", "lib.rlib"), "utf8"), "warm");
+});
+
+const toolHomes = { CARGO_HOME: process.env.CARGO_HOME ?? join(homedir(), ".cargo"), RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), ".rustup") };
+const toolPath = `${process.env.PATH}:${join(toolHomes.CARGO_HOME, "bin")}:/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin`;
+const hasCargo = spawnSync("cargo", ["--version"], { cwd: scratch, env: { ...process.env, ...toolHomes, PATH: toolPath } }).status === 0;
+const cargoRequired = Boolean(process.env.CI) && process.platform === "darwin";
+
+function writeSharedCrates(tree, library, program) {
+  const crates = join(repo, "shared-crates");
+  for (const name of ["library", "program"]) mkdirSync(join(crates, name, "src"), { recursive: true });
+  writeFileSync(join(crates, "Cargo.toml"), '[workspace]\nresolver = "2"\nmembers = ["library", "program"]\n');
+  writeFileSync(join(crates, "library", "Cargo.toml"), '[package]\nname = "library"\nversion = "0.1.0"\nedition = "2021"\n');
+  writeFileSync(join(crates, "program", "Cargo.toml"), '[package]\nname = "program"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nlibrary = { path = "../library" }\n');
+  writeFileSync(join(crates, "library", "src", "lib.rs"), library);
+  writeFileSync(join(crates, "program", "src", "main.rs"), program);
+  writeFileSync(join(crates, "tree.txt"), tree);
+}
+
+function startRemoteCargo(host, command) {
+  const child = spawn(runScript, ["--host", host, "--wait", "120", "--", "bash", "-c", command], { cwd: repo, env: env({ ...toolHomes, PATH: `${bin}:${toolPath}` }), stdio: ["ignore", "pipe", "pipe"] });
+  const run = { stdout: "", stderr: "" };
+  child.stdout.on("data", (chunk) => (run.stdout += chunk));
+  child.stderr.on("data", (chunk) => (run.stderr += chunk));
+  run.exited = new Promise((resolve) => child.once("close", resolve));
+  return run;
+}
+
+async function until(ready, what) {
+  const deadline = Date.now() + 30_000;
+  while (!ready() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(ready(), `timed out waiting for ${what()}`);
+}
+
+for (const [host, built, danger] of [
+  ["mini-stale-pass", "program", "stale pass"],
+  ["mini-false-failure", "library", "false failure"],
+]) {
+  test(`--host builds its own tree after another run built a different one in the slot folder: no ${danger}`, { skip: !canLock ? "needs lockf or flock" : !hasCargo && !cargoRequired && "needs cargo" }, async () => {
+    const home = remoteMac(host);
+    const runs = join(home, ".cache", "ardia-agent-run");
+    const gate = join(scratch, `${host}-gate`);
+    const checkedOut = (tree) => existsSync(runs) && readdirSync(runs).some((name) => existsSync(join(runs, name, "job")) && readFileSync(join(runs, name, "tree", "shared-crates", "tree.txt"), "utf8") === tree);
+    try {
+      writeSharedCrates("A", "pub fn shared() {}\n", 'fn main() { library::shared(); println!("program from tree A"); }\n');
+      const first = startRemoteCargo(host, `echo HOLDING; for _ in $(seq 1 1200); do [ -e "${gate}" ] && break; sleep 0.05; done; cargo build --offline --manifest-path shared-crates/Cargo.toml -p ${built}`);
+      await until(() => first.stdout.includes("HOLDING"), () => `tree A to hold the slot: ${first.stderr}`);
+      writeSharedCrates("B", 'pub fn shared() {}\npub fn added() -> &\'static str { "program from tree B" }\n', 'fn main() { library::shared(); println!("{}", library::added()); }\n');
+      const second = startRemoteCargo(host, "cargo run --offline --manifest-path shared-crates/Cargo.toml -p program");
+      await until(() => checkedOut("B"), () => `tree B's checkout: ${second.stderr}`);
+      writeFileSync(gate, "");
+      assert.equal(await first.exited, 0, first.stderr);
+      assert.equal(await second.exited, 0, second.stderr);
+      assert.match(second.stdout, /^program from tree B$/m, "the function only tree B has was built and called");
+      assert.doesNotMatch(second.stdout, /tree A/);
+    } finally {
+      writeFileSync(gate, "");
+      rmSync(join(repo, "shared-crates"), { recursive: true, force: true });
+    }
+  });
+}
+
+test("--host stops instead of building when it can't mark its sources as new", { skip: !canLock && "needs lockf or flock" }, () => {
+  remoteMac("mini-no-touch");
+  const broken = join(scratch, "broken-touch");
+  mkdirSync(broken);
+  writeFileSync(join(broken, "touch"), '#!/bin/sh\n[ "$1" = -h ] && exit 1\nexec /usr/bin/touch "$@"\n');
+  chmodSync(join(broken, "touch"), 0o755);
+  mkdirSync(join(remotes, "mini-no-touch", ".cargo"), { recursive: true });
+  symlinkSync(broken, join(remotes, "mini-no-touch", ".cargo", "bin"));
+  const result = spawnSync(runScript, ["--host", "mini-no-touch", "--", "echo", "BUILT"], { cwd: repo, env: env(), encoding: "utf8", timeout: 60_000 });
+  assert.equal(result.status, 70, result.stderr);
+  assert.match(result.stderr, /couldn't mark this checkout's sources as new/);
+  assert.doesNotMatch(result.stdout, /BUILT/);
 });

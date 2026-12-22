@@ -66,6 +66,7 @@ pub struct CoordinatorConfig {
     pub data_dir: Option<std::path::PathBuf>,
     pub scratch: bool,
     pub data_dir_from_env: bool,
+    pub crash_profile: Option<PathBuf>,
     pub force_low_power: bool,
     pub favicon_dir: Option<PathBuf>,
     pub delays_new_tab_pages: bool,
@@ -89,6 +90,7 @@ impl Default for CoordinatorConfig {
             data_dir: None,
             scratch: false,
             data_dir_from_env: false,
+            crash_profile: None,
             force_low_power: false,
             favicon_dir: None,
             delays_new_tab_pages: false,
@@ -146,6 +148,14 @@ pub struct AppCoordinator {
     pub(crate) web_notifier: OnceLock<Arc<dyn crate::notifications::Notifier>>,
     pub(crate) side: MainThread<RefCell<EngineSide>>,
     pub(crate) bridge: ardia_profile::strict::Mutex<Bridge>,
+    pub(crate) engine_windows: crate::maps::RightIndex<WindowId, EngineWindowId>,
+    pub(crate) engine_tabs: crate::maps::RightIndex<ardia_state::TabId, ardia_engine::EngineTabId>,
+    pub(crate) engine_profiles: crate::maps::ProfileReader,
+    pub(crate) escape_facts: crate::maps::SharedMap<WindowId, bridge::EscapeFacts>,
+    pub(crate) focused_link_frames: crate::maps::SharedMap<ardia_state::TabId, String>,
+    pub(crate) closing_engine_windows:
+        crate::maps::SharedMap<EngineWindowId, crate::counted::Token>,
+    pub(crate) linux_page_holds: Mutex<crate::linux_page_keys::PageHolds>,
     pub(crate) capture_possible: AtomicBool,
     pub(crate) platform: platform::State,
     effects: Mutex<Vec<ShellEffect>>,
@@ -181,7 +191,9 @@ pub struct AppCoordinator {
     pending_urls: Mutex<Vec<crate::counted::Counted<(String, Batch)>>>,
     link_batches: Mutex<crate::links::LinkBatches>,
     next_link_batch: std::sync::atomic::AtomicU64,
+    pub(crate) gone_views: MainThread<RefCell<Vec<ardia_engine::NativeViewHandle>>>,
     platform_focus: Mutex<Option<WindowId>>,
+    platform_focus_waiters: Mutex<Vec<futures::channel::oneshot::Sender<()>>>,
     pub(crate) key_utility: Mutex<Option<UtilityWindowKind>>,
     store_subscription: Mutex<Option<ardia_state::Subscription>>,
     pub(crate) signal: HostSignal,
@@ -229,6 +241,7 @@ impl AppCoordinator {
             .release_notes_launch
             .clone()
             .map(crate::counted::Counted::new);
+        let bridge = Bridge::default();
         let coordinator = Arc::new_cyclic(|me: &Weak<AppCoordinator>| AppCoordinator {
             icon_disk: config.favicon_dir.clone().and_then(|dir| {
                 let me = me.clone();
@@ -254,7 +267,14 @@ impl AppCoordinator {
                 spawner: None,
                 parked: Vec::new(),
             })),
-            bridge: ardia_profile::strict::Mutex::new(Bridge::default()),
+            engine_windows: bridge.windows.right_index(),
+            engine_tabs: bridge.tabs.right_index(),
+            engine_profiles: bridge.profiles.reader(),
+            escape_facts: bridge.escape_facts.clone(),
+            focused_link_frames: bridge.focused_link_frames.clone(),
+            closing_engine_windows: bridge.closing_windows.clone(),
+            bridge: ardia_profile::strict::Mutex::new(bridge),
+            linux_page_holds: Mutex::default(),
             capture_possible: AtomicBool::new(false),
             platform: platform::State::default(),
             effects: Mutex::new(Vec::new()),
@@ -289,7 +309,9 @@ impl AppCoordinator {
             pending_urls: Mutex::new(Vec::new()),
             link_batches: Mutex::new(crate::links::LinkBatches::default()),
             next_link_batch: std::sync::atomic::AtomicU64::new(1),
+            gone_views: MainThread::new(RefCell::default()),
             platform_focus: Mutex::new(None),
+            platform_focus_waiters: Mutex::new(Vec::new()),
             key_utility: Mutex::new(None),
             store_subscription: Mutex::new(None),
             signal: HostSignal::new(),
@@ -340,6 +362,10 @@ impl AppCoordinator {
 
     pub fn backend(&self) -> EngineBackend {
         self.backend
+    }
+
+    pub fn engine_serves_page_views(&self) -> bool {
+        matches!(self.backend, EngineBackend::Mac | EngineBackend::Linux)
     }
 
     pub fn hands_out_page_views(&self) -> bool {

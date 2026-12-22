@@ -313,9 +313,7 @@ impl BrowserState {
                     discarded += 1;
                     return None;
                 }
-                if tab.pinned_url.is_none() && tab.pin.is_some() {
-                    tab.pinned_url = Some(tab.url.clone()).filter(|u| !u.is_empty());
-                }
+                tab.settle_pin_address();
                 Some((id, Arc::new(tab)))
             })
             .collect();
@@ -448,6 +446,7 @@ impl BrowserState {
                 .parked_pins
                 .into_iter()
                 .filter(|(p, _)| keep_profile(p.as_str()))
+                .map(|(profile, parked)| (profile, parked.with_pin_homes()))
                 .collect(),
             pin_choices: data
                 .pin_choices
@@ -1290,7 +1289,7 @@ impl BrowserState {
                     .filter(|t| {
                         saved.contains(&t.window_id) && public(&t.profile_id) && !t.live.peek
                     })
-                    .map(|t| to_json(&**t))
+                    .map(|t| to_json(&t.saved()))
                     .collect(),
             ),
         );
