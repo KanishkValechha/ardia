@@ -3,18 +3,12 @@ use ardia_state::TabId;
 use ardia_ui::UiHost;
 use ardia_ui::host_data::HostTopics;
 use ardia_ui::media::call::{CallControl, CallMute};
-use ardia_ui::media::session::MediaCommand;
+use ardia_ui::media::session::{MediaCommand, Session};
 
 use crate::coordinator::AppCoordinator;
 
 pub fn call_mute_commands(mute: CallMute, frames: &[String]) -> Vec<TabCommand> {
     let json = mute.wire();
-    if frames.is_empty() {
-        return vec![TabCommand::CallPage {
-            kind: "call".into(),
-            json,
-        }];
-    }
     frames
         .iter()
         .map(|frame| TabCommand::CallFrame {
@@ -34,8 +28,12 @@ impl AppCoordinator {
         if !self.media_access(&tab).calling() {
             return;
         }
-        let toggled = self.bridge.lock().media.book.calls.toggle(&tab, control);
-        let Some((mute, frames)) = toggled else {
+        let toggled = {
+            let mut bridge = self.bridge.lock();
+            let calls = &mut bridge.media.book.calls;
+            calls.reachable(&tab).then(|| calls.toggle(&tab, control))
+        };
+        let Some((mute, frames)) = toggled.flatten() else {
             return;
         };
         self.send_call_mute(&tab, mute, &frames);
@@ -50,8 +48,10 @@ impl AppCoordinator {
         }
     }
 
-    pub(crate) fn call_mute_of(&self, tab: &TabId) -> CallMute {
-        self.bridge.lock().media.book.calls.mute(tab)
+    pub(crate) fn media_session_of(&self, tab: &TabId) -> Option<Session> {
+        let bridge = self.bridge.lock();
+        let book = &bridge.media.book;
+        book.call_session(tab, book.calls.reachable(tab))
     }
 
     pub(crate) fn refresh_call_session(&self, tab: &TabId) {
@@ -59,11 +59,7 @@ impl AppCoordinator {
         let (reset, page) = {
             let mut bridge = self.bridge.lock();
             let media = &mut bridge.media;
-            let reset =
-                media
-                    .book
-                    .calls
-                    .note_capture(tab, capture, ardia_ui::media::mini_player::now_ms());
+            let reset = media.book.note_call_capture(tab, capture);
             let page = media.frames.get(tab).and_then(|f| f.selected().cloned());
             (reset, page)
         };
@@ -119,6 +115,13 @@ mod tests {
         world.pump();
     }
 
+    fn mute(world: &World, tab: &TabId) -> Option<CallMute> {
+        world
+            .app
+            .media_session_of(tab)
+            .and_then(|session| session.call)
+    }
+
     fn sent(world: &World, tab: EngineTabId, kind: &str) -> Vec<(String, serde_json::Value)> {
         world
             .engine
@@ -140,6 +143,15 @@ mod tests {
         let session = world.app.media_session_of(tab).expect("a call card");
         assert!(session.now.is_call(world.app.media_access(tab)));
         assert!(world.app.media_access(tab).calling());
+        world
+            .app
+            .run_call_control(tab.clone(), CallControl::Microphone);
+        assert_eq!(
+            mute(&world, tab),
+            None,
+            "no frame holds call tracks yet, so there is nothing Ardia can mute"
+        );
+        assert!(sent(&world, page, "call").is_empty());
 
         page_says(&world, page, "callTracks", "{}", "top");
         page_says(&world, page, "callTracks", "{}", "embed");
@@ -159,7 +171,7 @@ mod tests {
             ],
             "every frame holding call tracks goes quiet"
         );
-        assert!(world.app.call_mute(tab).microphone);
+        assert_eq!(mute(&world, tab).map(|mute| mute.microphone), Some(true));
         page_says(&world, page, "callTracks", "{}", "late");
         assert_eq!(
             sent(&world, page, "call").last(),
@@ -183,10 +195,11 @@ mod tests {
             "the card goes with the call"
         );
         world.app.run_call_control(tab.clone(), CallControl::Camera);
-        assert!(!world.app.call_mute(tab).camera, "no call, nothing to mute");
+        assert_eq!(mute(&world, tab), None, "no call, nothing to mute");
         capture(&world, page, true, false);
-        assert!(
-            world.app.call_mute(tab).microphone,
+        assert_eq!(
+            mute(&world, tab).map(|mute| mute.microphone),
+            Some(true),
             "a device switch's gap keeps the mute"
         );
         assert_eq!(sent(&world, page, "call").len(), sent_before);
@@ -197,8 +210,8 @@ mod tests {
         ));
         capture(&world, page, true, false);
         assert_eq!(
-            world.app.call_mute(tab),
-            CallMute::default(),
+            mute(&world, tab),
+            Some(CallMute::default()),
             "a later call starts live"
         );
         let unmuted = serde_json::json!({ "microphone": false, "camera": false });
@@ -215,19 +228,13 @@ mod tests {
     }
 
     #[test]
-    fn a_mute_goes_to_every_frame_that_holds_call_tracks_or_else_the_page() {
+    fn a_mute_goes_to_every_frame_that_holds_call_tracks() {
         let mute = CallMute {
             microphone: true,
             camera: false,
         };
         let json = mute.wire();
-        assert_eq!(
-            call_mute_commands(mute, &[]),
-            vec![TabCommand::CallPage {
-                kind: "call".into(),
-                json: json.clone(),
-            }]
-        );
+        assert!(call_mute_commands(mute, &[]).is_empty());
         assert_eq!(
             call_mute_commands(mute, &["top".into(), "embed".into()]),
             vec![

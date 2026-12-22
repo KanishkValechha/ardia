@@ -22,6 +22,14 @@ fn capture(camera: bool, microphone: bool) -> MediaCapture {
     }
 }
 
+fn call_mute(browser: &Browser, tab: &TabId) -> CallMute {
+    browser
+        .host
+        .media_session(tab)
+        .and_then(|session| session.call)
+        .expect("a call Ardia can mute")
+}
+
 fn report(json: serde_json::Value) -> Option<NowPlaying> {
     Some(NowPlaying::sanitized(&json).expect("a report"))
 }
@@ -131,7 +139,7 @@ fn the_mic_and_camera_buttons_mute_in_the_browser_and_show_off(cx: &mut TestAppC
     browser.click(cx, leak(format!("{key}:call-microphone")));
     browser.redraw(cx);
     assert_eq!(
-        browser.host.call_mute(&tab),
+        call_mute(&browser, &tab),
         CallMute {
             microphone: true,
             camera: false
@@ -141,12 +149,12 @@ fn the_mic_and_camera_buttons_mute_in_the_browser_and_show_off(cx: &mut TestAppC
 
     browser.click(cx, leak(format!("{key}:call-camera")));
     browser.redraw(cx);
-    assert!(browser.host.call_mute(&tab).camera);
+    assert!(call_mute(&browser, &tab).camera);
     assert!(says(&browser, cx, "Turn On Camera"), "the camera shows off");
 
     browser.click(cx, leak(format!("{key}:call-microphone")));
     browser.redraw(cx);
-    assert!(!browser.host.call_mute(&tab).microphone);
+    assert!(!call_mute(&browser, &tab).microphone);
     assert!(says(&browser, cx, "Mute Microphone"));
     assert_eq!(
         call_presses(&browser),
@@ -199,7 +207,7 @@ fn leave_call_shows_only_when_the_page_offers_it(cx: &mut TestAppContext) {
         vec![(tab.clone(), CallControl::HangUp)]
     );
     assert_eq!(
-        browser.host.call_mute(&tab),
+        call_mute(&browser, &tab),
         CallMute::default(),
         "hanging up mutes nothing"
     );
@@ -346,5 +354,5 @@ fn a_pinned_tab_on_a_call_shows_its_mic_in_the_hover_player(cx: &mut TestAppCont
         .expect("the mic");
     visual.simulate_click(mic.center(), gpui::Modifiers::none());
     visual.run_until_parked();
-    assert!(browser.host.call_mute(&call).microphone);
+    assert!(call_mute(&browser, &call).microphone);
 }

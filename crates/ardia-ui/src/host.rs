@@ -666,11 +666,7 @@ pub trait UiHost: Send + Sync + 'static {
         false
     }
 
-    fn reveal_toolbar(&self, tab_id: &TabId) {
-        let _ = tab_id;
-    }
-
-    fn call_mute(&self, tab_id: &TabId) -> crate::media::call::CallMute;
+    fn reveal_toolbar(&self, _tab_id: &TabId) {}
 
     fn media_access(&self, tab_id: &TabId) -> crate::host_data::MediaCapture {
         let _ = tab_id;

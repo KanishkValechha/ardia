@@ -593,10 +593,6 @@ impl AppCoordinator {
         self.later_under("ardia-media-timer", crate::counted::token(), delay, job);
     }
 
-    pub(crate) fn media_session_of(&self, tab: &TabId) -> Option<Session> {
-        self.bridge.lock().media.book.session(tab).cloned()
-    }
-
     pub(crate) fn dismiss_media_player(&self, tab: &TabId) {
         if self.bridge.lock().media.book.dismiss(tab) {
             self.signal.emit(HostTopics::PAGE);
@@ -606,8 +602,7 @@ impl AppCoordinator {
 
     pub(crate) fn shows_mini_player_for(&self, tab: &TabId) -> bool {
         let state = self.store.snapshot();
-        let bridge = self.bridge.lock();
-        bridge.media.book.shows_hover_player(&state, tab)
+        self.bridge.lock().media.book.shows_mini_player(&state, tab)
     }
 
     pub(crate) fn hover_player_waits_for_playback_for(&self, tab: &TabId) -> bool {

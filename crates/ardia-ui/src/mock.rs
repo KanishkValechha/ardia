@@ -777,8 +777,7 @@ impl MockUiHost {
             .lock()
             .media_access
             .insert(tab.clone(), access);
-        let now = crate::media::mini_player::now_ms();
-        self.media.lock().calls.note_capture(tab, access, now);
+        self.media.lock().note_call_capture(tab, access);
         self.signal.emit(crate::host_data::HostTopics::PAGE);
     }
 
@@ -1654,11 +1653,7 @@ impl UiHost for MockUiHost {
     }
 
     fn media_session(&self, tab_id: &TabId) -> Option<crate::media::session::Session> {
-        self.media.lock().session(tab_id).cloned()
-    }
-
-    fn call_mute(&self, tab_id: &TabId) -> crate::media::call::CallMute {
-        self.media.lock().calls.mute(tab_id)
+        self.media.lock().call_session(tab_id, true)
     }
 
     fn display_request(&self, tab_id: &TabId) -> Option<crate::media::share::DisplayRequest> {
@@ -1745,7 +1740,7 @@ impl UiHost for MockUiHost {
 
     fn shows_mini_player(&self, tab_id: &TabId) -> bool {
         let state = self.store.snapshot();
-        self.media.lock().shows_hover_player(&state, tab_id)
+        self.media.lock().shows_mini_player(&state, tab_id)
     }
 
     fn window_corner(&self, _window: &gpui::Window) -> Option<crate::host::WindowCorner> {

@@ -253,6 +253,7 @@ impl FrameReports {
 pub struct Session {
     pub now: NowPlaying,
     pub played_at: f64,
+    pub call: Option<crate::media::call::CallMute>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -458,7 +459,7 @@ fn is_hidden_player_tab(state: &BrowserState, tab: &TabId) -> bool {
     state.settings.sidebar_media_controls && !is_tab_shown(state, tab, Some(profile))
 }
 
-pub(crate) fn pinned_with_media_controls(state: &BrowserState, tab: &TabId) -> bool {
+fn pinned_with_media_controls(state: &BrowserState, tab: &TabId) -> bool {
     state.settings.sidebar_media_controls
         && state
             .tab(tab.as_str())
@@ -500,10 +501,11 @@ impl MediaBook {
 
     pub fn shows_mini_player(&self, state: &BrowserState, tab: &TabId) -> bool {
         pinned_with_media_controls(state, tab)
-            && self
-                .sessions
-                .get(tab)
-                .is_some_and(|s| mini_player_candidate(s) && s.played_at > 0.0)
+            && self.sessions.get(tab).is_some_and(|s| {
+                s.played_at > 0.0
+                    && (mini_player_candidate(s)
+                        || (s.now.controllable && s.now.is_call(self.calls.capture(tab))))
+            })
     }
 
     pub fn hover_player_waits_for_playback(&self, state: &BrowserState, tab: &TabId) -> bool {
@@ -536,6 +538,7 @@ impl MediaBook {
         let next = Session {
             now: report,
             played_at,
+            call: None,
         };
         let changed = before != Some(&next);
         self.sessions.insert(tab.clone(), next);
@@ -1165,6 +1168,7 @@ mod tests {
                     ..NowPlaying::default()
                 },
                 played_at: 1.0,
+                call: None,
             },
         );
         assert_eq!(
@@ -1192,6 +1196,7 @@ mod tests {
                 ..NowPlaying::default()
             },
             played_at: 1.0,
+            call: None,
         };
         assert_eq!(
             resume_commands(Some(&before), None, 0.0),

@@ -14,7 +14,7 @@ use crate::host_data::MediaCapture;
 use crate::media::call::{CallControl, CallMute};
 use crate::media::mini_player::{mute_title, muted, toggle_mute};
 use crate::media::session::NowPlaying;
-use crate::media::sidebar_player::keyboard_button;
+use crate::media::sidebar_player::{CALL_HOLDS, keyboard_button};
 use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::IconButton;
 use crate::primitives::controls::tooltip;
@@ -40,7 +40,10 @@ pub struct CallButton {
     pub off: bool,
 }
 
-pub fn device_buttons(capture: MediaCapture, mute: CallMute) -> Vec<CallButton> {
+pub fn device_buttons(capture: MediaCapture, mute: Option<CallMute>) -> Vec<CallButton> {
+    let Some(mute) = mute else {
+        return Vec::new();
+    };
     let camera = (capture.camera || mute.camera).then_some(CallButton {
         control: CallControl::Camera,
         slot: "call-camera",
@@ -84,7 +87,7 @@ pub fn leave_button(now: &NowPlaying) -> Option<CallButton> {
     })
 }
 
-pub fn resting_button(capture: MediaCapture, mute: CallMute) -> Option<CallButton> {
+pub fn resting_button(capture: MediaCapture, mute: Option<CallMute>) -> Option<CallButton> {
     let devices = device_buttons(capture, mute);
     devices
         .iter()
@@ -138,6 +141,19 @@ pub fn call_status(mute: CallMute, sound_off: bool) -> Option<&'static str> {
         (false, true, true) => Some("Cam & sound off"),
         (true, true, true) => Some("All muted"),
     }
+}
+
+pub fn call_mute(c: &Chrome, tab: &TabId) -> Option<CallMute> {
+    c.host.media_session(tab).and_then(|session| session.call)
+}
+
+fn hold_slot(motion_key: Option<&str>, control: CallControl) -> Option<(String, usize)> {
+    let slot = match control {
+        CallControl::HangUp => 0,
+        CallControl::Camera => 1,
+        CallControl::Microphone => 2,
+    };
+    motion_key.map(|key| (key.to_owned(), CALL_HOLDS[slot]))
 }
 
 fn press(
@@ -282,13 +298,20 @@ fn call_face(button: CallButton) -> Face {
     }
 }
 
-fn call_button(c: &Chrome, id: String, tab: &Tab, button: CallButton, enabled: bool) -> AnyElement {
+fn call_button(
+    c: &Chrome,
+    id: String,
+    tab: &Tab,
+    button: CallButton,
+    enabled: bool,
+    motion_key: Option<&str>,
+) -> AnyElement {
     card_button(
         c,
         id,
         call_face(button),
         enabled,
-        None,
+        hold_slot(motion_key, button.control),
         press(c.host, &tab.id, button.control),
     )
 }
@@ -319,7 +342,13 @@ pub fn call_mute_button(c: &Chrome, key: &str, tab: &Tab, enabled: bool) -> AnyE
     )
 }
 
-pub fn device_group(c: &Chrome, key: &str, tab: &Tab, enabled: bool) -> AnyElement {
+pub fn device_group(
+    c: &Chrome,
+    key: &str,
+    tab: &Tab,
+    enabled: bool,
+    motion_key: Option<&str>,
+) -> AnyElement {
     div()
         .flex_none()
         .flex()
@@ -327,10 +356,11 @@ pub fn device_group(c: &Chrome, key: &str, tab: &Tab, enabled: bool) -> AnyEleme
         .items_center()
         .gap(px(DEVICE_GAP))
         .children(
-            device_buttons(c.host.media_access(&tab.id), c.host.call_mute(&tab.id))
+            device_buttons(c.host.media_access(&tab.id), call_mute(c, &tab.id))
                 .into_iter()
                 .map(|button| {
-                    call_button(c, format!("{key}:{}", button.slot), tab, button, enabled)
+                    let id = format!("{key}:{}", button.slot);
+                    call_button(c, id, tab, button, enabled, motion_key)
                 }),
         )
         .into_any_element()
@@ -342,21 +372,24 @@ pub fn leave_call(
     tab: &Tab,
     now: &NowPlaying,
     enabled: bool,
+    motion_key: Option<&str>,
 ) -> Option<AnyElement> {
-    leave_button(now)
-        .map(|button| call_button(c, format!("{key}:{}", button.slot), tab, button, enabled))
+    leave_button(now).map(|button| {
+        let id = format!("{key}:{}", button.slot);
+        call_button(c, id, tab, button, enabled, motion_key)
+    })
 }
 
 pub fn resting_call_button(c: &Chrome, key: &str, tab: &Tab, enabled: bool) -> AnyElement {
-    match resting_button(c.host.media_access(&tab.id), c.host.call_mute(&tab.id)) {
-        Some(button) => call_button(c, format!("{key}:call-resting"), tab, button, enabled),
+    match resting_button(c.host.media_access(&tab.id), call_mute(c, &tab.id)) {
+        Some(button) => call_button(c, format!("{key}:call-resting"), tab, button, enabled, None),
         None => call_mute_button(c, key, tab, enabled),
     }
 }
 
 pub fn capture_dot(c: &Chrome, tab: &Tab) -> AnyElement {
     let capture = c.host.media_access(&tab.id);
-    let mute = c.host.call_mute(&tab.id);
+    let mute = call_mute(c, &tab.id).unwrap_or_default();
     let red = legible_red(c);
     let label = capture_label(capture, mute);
     div()
@@ -384,14 +417,14 @@ pub fn call_row(c: &Chrome, key: &str, tab: &Tab, now: &NowPlaying, enabled: boo
         .items_center()
         .child(call_mute_button(c, key, tab, enabled))
         .children(
-            leave_call(c, key, tab, now, enabled)
+            leave_call(c, key, tab, now, enabled, None)
                 .map(|leave| div().flex_none().ml(px(GROUP_GAP)).child(leave)),
         )
         .child(
             div()
                 .flex_none()
                 .ml(px(GROUP_GAP))
-                .child(device_group(c, key, tab, enabled)),
+                .child(device_group(c, key, tab, enabled, None)),
         )
         .into_any_element()
 }
@@ -431,7 +464,7 @@ mod tests {
 
     #[test]
     fn the_camera_sits_left_of_the_mic_so_the_mic_keeps_the_right_edge() {
-        let none = CallMute::default();
+        let none = Some(CallMute::default());
         assert_eq!(
             controls(&device_buttons(both(), none)),
             [CallControl::Camera, CallControl::Microphone]
@@ -457,6 +490,12 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_ardia_cannot_mute_offers_no_device_buttons() {
+        assert!(device_buttons(both(), None).is_empty());
+        assert_eq!(resting_button(both(), None), None);
+    }
+
+    #[test]
     fn leave_call_needs_the_pages_hang_up_action() {
         assert_eq!(leave_button(&live(&[])), None);
         assert_eq!(
@@ -471,7 +510,7 @@ mod tests {
             microphone: true,
             camera: true,
         };
-        let buttons = device_buttons(MediaCapture::default(), mute);
+        let buttons = device_buttons(MediaCapture::default(), Some(mute));
         assert_eq!(
             controls(&buttons),
             [CallControl::Camera, CallControl::Microphone]
@@ -489,7 +528,7 @@ mod tests {
             microphone: true,
             camera: false,
         };
-        let mut buttons = device_buttons(both(), mute);
+        let mut buttons = device_buttons(both(), Some(mute));
         buttons.extend(leave_button(&live(&["hangup"])));
         let inks: Vec<Ink> = buttons.iter().map(|b| Ink::of(*b)).collect();
         assert_eq!(inks, vec![Ink::Live, Ink::Off, Ink::Alert]);

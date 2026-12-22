@@ -4,7 +4,8 @@ use gpui::{AnyElement, Hsla, IntoElement, ParentElement, Styled, div, prelude::*
 
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::media::call_controls::{
-    CAPTURE_DOT, CARD_BUTTON, DEVICE_GAP, call_status, capture_dot, device_group, leave_call,
+    CAPTURE_DOT, CARD_BUTTON, DEVICE_GAP, call_mute, call_status, capture_dot, device_group,
+    leave_call,
 };
 use crate::media::mini_player::{muted, next_elapsed_tick_ms, now_ms, tabular_label};
 use crate::media::session::{NowPlaying, Session, format_time};
@@ -12,6 +13,7 @@ use crate::media::sidebar_player::{
     ART, ARTIST_HEIGHT, BUTTON, CONTROLS_ROW, ROW_INSET, Reveal, TITLE_HEIGHT, TRAILING_INSET,
     card_width, close_corner_inset,
 };
+use crate::media::volume::pill_openness;
 use crate::primitives::tokens::type_size;
 use crate::primitives::tokens::typography::TextRole;
 use crate::scale::px;
@@ -54,7 +56,7 @@ pub fn call_tick_ms(ticking: bool, now: &NowPlaying) -> Option<u64> {
 }
 
 pub fn call_status_line(c: &Chrome, tab: &Tab, color: Hsla) -> Option<AnyElement> {
-    call_status(c.host.call_mute(&tab.id), muted(c, tab)).map(|status| {
+    call_status(call_mute(c, &tab.id).unwrap_or_default(), muted(c, tab)).map(|status| {
         TextRole::Caption
             .apply(div())
             .min_w_0()
@@ -69,7 +71,7 @@ pub fn call_status_line(c: &Chrome, tab: &Tab, color: Hsla) -> Option<AnyElement
 
 fn mark_icons(c: &Chrome, tab: &Tab) -> Vec<&'static str> {
     let capture = c.host.media_access(&tab.id);
-    let mute = c.host.call_mute(&tab.id);
+    let mute = call_mute(c, &tab.id).unwrap_or_default();
     let mut marks = Vec::new();
     if capture.microphone && capture.camera && mute.camera && !mute.microphone {
         marks.push("video.slash.fill");
@@ -155,12 +157,14 @@ pub fn call_title(
 pub fn call_controls_row(
     c: &Chrome,
     key: &str,
+    motion_key: &str,
     tab: &Tab,
     now: &NowPlaying,
     shown: f32,
-    pill_open: f32,
     live: bool,
 ) -> AnyElement {
+    let pill_open = pill_openness(key, &tab.id, crate::sidebar::motion_clock::now());
+    let motion_key = Some(motion_key);
     let devices = 2.0 * CARD_BUTTON + DEVICE_GAP + TRAILING_INSET;
     div()
         .relative()
@@ -176,24 +180,27 @@ pub fn call_controls_row(
                 .items_center()
                 .justify_end()
                 .opacity(1.0 - pill_open)
-                .when_some(leave_call(c, key, tab, now, live), |this, leave| {
-                    this.child(
-                        div()
-                            .flex_grow_1()
-                            .flex_shrink_1()
-                            .flex_basis(px(devices))
-                            .min_w(px(ROW_INSET + BUTTON + space::S)),
-                    )
-                    .child(leave)
-                    .child(
-                        div()
-                            .flex_grow_1()
-                            .flex_shrink_0()
-                            .flex_basis(px(0.0))
-                            .min_w(px(space::S)),
-                    )
-                })
-                .child(device_group(c, key, tab, live)),
+                .when_some(
+                    leave_call(c, key, tab, now, live, motion_key),
+                    |this, leave| {
+                        this.child(
+                            div()
+                                .flex_grow_1()
+                                .flex_shrink_1()
+                                .flex_basis(px(devices))
+                                .min_w(px(ROW_INSET + BUTTON + space::S)),
+                        )
+                        .child(leave)
+                        .child(
+                            div()
+                                .flex_grow_1()
+                                .flex_shrink_0()
+                                .flex_basis(px(0.0))
+                                .min_w(px(space::S)),
+                        )
+                    },
+                )
+                .child(device_group(c, key, tab, live, motion_key)),
         )
         .into_any_element()
 }

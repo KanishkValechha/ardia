@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use ardia_state::{BrowserState, TabId};
 
 use crate::host_data::MediaCapture;
-use crate::media::session::{MediaBook, NowPlaying, Playback, pinned_with_media_controls};
+use crate::media::session::{MediaBook, NowPlaying, Playback, Session};
 
 const CALL_ACTIONS: [&str; 3] = ["togglemicrophone", "togglecamera", "hangup"];
 const HANG_UP_ACTION: &str = "hangup";
@@ -106,6 +106,12 @@ impl CallBook {
         self.tabs.get(tab).map(|call| call.mute).unwrap_or_default()
     }
 
+    pub fn reachable(&self, tab: &TabId) -> bool {
+        self.tabs
+            .get(tab)
+            .is_some_and(|call| !call.frames.is_empty())
+    }
+
     pub fn capture(&self, tab: &TabId) -> MediaCapture {
         self.tabs
             .get(tab)
@@ -195,14 +201,16 @@ impl MediaBook {
         self.apply(state, tab, with_call(page, since), now_ms)
     }
 
-    pub fn shows_hover_player(&self, state: &BrowserState, tab: &TabId) -> bool {
-        self.shows_mini_player(state, tab)
-            || (pinned_with_media_controls(state, tab)
-                && self.session(tab).is_some_and(|session| {
-                    session.now.controllable
-                        && session.played_at > 0.0
-                        && session.now.is_call(self.calls.capture(tab))
-                }))
+    pub fn call_session(&self, tab: &TabId, reachable: bool) -> Option<Session> {
+        let call = reachable.then(|| self.calls.mute(tab));
+        self.session(tab)
+            .cloned()
+            .map(|session| Session { call, ..session })
+    }
+
+    pub fn note_call_capture(&mut self, tab: &TabId, capture: MediaCapture) -> Option<Vec<String>> {
+        self.calls
+            .note_capture(tab, capture, crate::media::mini_player::now_ms())
     }
 }
 

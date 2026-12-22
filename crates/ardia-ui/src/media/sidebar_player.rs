@@ -89,6 +89,8 @@ const AHEAD_HOLD: usize = PLAY_HOLD + 1;
 const PIP_HOLD: usize = AHEAD_HOLD + 1;
 const CLOSE_HOLD: usize = PIP_HOLD + 1;
 const PILL_HOLD: usize = CLOSE_HOLD + 1;
+const PLAY_HOLDS: [usize; 3] = [BACK_HOLD, PLAY_HOLD, AHEAD_HOLD];
+pub(super) const CALL_HOLDS: [usize; 3] = [PILL_HOLD + 1, PILL_HOLD + 2, PILL_HOLD + 3];
 const OPENER_HOLD: usize = u16::BITS as usize - 1;
 const VOLUME_HOLD: usize = OPENER_HOLD - 1;
 pub const SWITCH_MS: f32 = duration::ms(duration::BASE);
@@ -298,10 +300,9 @@ impl Motion {
     }
 
     pub fn keep_controls(&mut self, transport: bool, pip: bool) {
-        if !transport {
-            for index in [BACK_HOLD, PLAY_HOLD, AHEAD_HOLD] {
-                self.hold_row(index, false);
-            }
+        let gone = if transport { CALL_HOLDS } else { PLAY_HOLDS };
+        for index in gone {
+            self.hold_row(index, false);
         }
         if !pip {
             self.hold_row(PIP_HOLD, false);
@@ -333,11 +334,7 @@ pub fn growth(call: bool) -> f32 {
     if call { CALL_GROWTH } else { GROWTH }
 }
 
-pub fn reveal(p: f32, pin: f32) -> Reveal {
-    reveal_grown(p, pin, GROWTH)
-}
-
-pub fn reveal_grown(p: f32, pin: f32, growth: f32) -> Reveal {
+pub fn reveal(p: f32, pin: f32, growth: f32) -> Reveal {
     Reveal {
         trailing: (1.0 - ramp(p, 0.0, TRAILING_FADE_END)).max(ramp(pin, PIN_HANDOFF, 1.0)),
         unpinned: 1.0 - ramp(pin, 0.0, PIN_HANDOFF),
@@ -957,7 +954,7 @@ fn controls(
     let controls_gap = ((inner - TRANSPORT_BUTTONS_WIDTH) / 4.0).clamp(0.0, CONTROLS_GAP);
     let hold = |index: usize| Some((motion_key.to_owned(), index));
     if call {
-        return call_controls_row(c, key, tab, &session.now, r.controls, open, live);
+        return call_controls_row(c, key, motion_key, tab, &session.now, r.controls, live);
     }
     div()
         .px(px(ROW_INSET + 2.0))
@@ -1330,11 +1327,10 @@ fn reserved_slot(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<AnyEle
     let call = players
         .first()
         .is_some_and(|(tab, _, s)| s.now.is_call(c.host.media_access(tab)));
-    let grown = growth(call);
     let now = crate::sidebar::motion_clock::now();
     let height = MOTIONS.with(|m| {
         m.borrow().get(&motion_key).map_or(ROW_HEIGHT, |m| {
-            group_height(m.progress(now), m.slot_expanded(), siblings, grown)
+            group_height(m.progress(now), m.slot_expanded(), siblings, growth(call))
         })
     });
     let room = div()
@@ -1480,7 +1476,7 @@ fn card(
     let show_time_left = shows_time_left(c, &tab_id, &session);
     let step = stepped(key, &motion_key, now, !show_time_left);
     let grown = growth(call);
-    let r = reveal_grown(step.p, step.pin, grown);
+    let r = reveal(step.p, step.pin, grown);
     let settled = visible && step.expanded && step.slot_expanded;
     let playing = session.now.is_playing();
     let call_tick = call_tick_ms(call && r.artist > 0.0, &session.now);
@@ -1936,7 +1932,7 @@ mod tests {
             ROW_HEIGHT / 2.0,
             "the open card's mic lands where the resting mic was"
         );
-        assert_eq!(reveal_grown(1.0, 0.0, CALL_GROWTH).controls_lift, 0.0);
+        assert_eq!(reveal(1.0, 0.0, CALL_GROWTH).controls_lift, 0.0);
         assert_eq!(
             card_height(1.0, true, CALL_GROWTH),
             CALL_EXPANDED_HEIGHT,
@@ -2014,6 +2010,13 @@ mod tests {
             !m.row_focused(),
             "a call hides the transport and drops its hold"
         );
+        for index in CALL_HOLDS {
+            m.hold_row(index, true);
+            m.keep_controls(false, false);
+            assert!(m.row_focused(), "a focused call button keeps the card open");
+            m.keep_controls(true, false);
+            assert!(!m.row_focused(), "the call card's buttons go with the call");
+        }
         m.hold_row(PIP_HOLD, true);
         m.keep_controls(true, false);
         assert!(
@@ -2091,8 +2094,8 @@ mod tests {
         m.step(true, t0);
         assert!(m.pinned());
         assert_eq!(m.pin(t0), 1.0);
-        assert_eq!(reveal(1.0, 1.0).trailing, 1.0);
-        assert_eq!(reveal(1.0, 1.0).unpinned, 0.0);
+        assert_eq!(reveal(1.0, 1.0, GROWTH).trailing, 1.0);
+        assert_eq!(reveal(1.0, 1.0, GROWTH).unpinned, 0.0);
         m.trailing_hovered = false;
         m.step(true, t0);
         assert!(!m.pinned());
@@ -2101,16 +2104,16 @@ mod tests {
 
     #[test]
     fn reveals_follow_the_old_interpolations() {
-        let rest = reveal(0.0, 0.0);
+        let rest = reveal(0.0, 0.0, GROWTH);
         assert_eq!(rest.trailing, 1.0);
         assert_eq!(rest.title_drop, 7.0);
         assert_eq!(rest.controls_lift, -48.0);
         assert_eq!(rest.closing, 0.0);
-        let open = reveal(1.0, 0.0);
+        let open = reveal(1.0, 0.0, GROWTH);
         assert_eq!(open.trailing, 0.0);
         assert_eq!(open.seek, 1.0);
         assert_eq!(open.controls_lift, 0.0);
-        assert!((reveal(0.85, 0.0).seek - 0.5).abs() < 1e-6);
+        assert!((reveal(0.85, 0.0, GROWTH).seek - 0.5).abs() < 1e-6);
     }
 
     #[test]
@@ -2155,7 +2158,7 @@ mod tests {
             let p = p_step as f32 / 20.0;
             for pin_step in 0..=20 {
                 let pin = pin_step as f32 / 20.0;
-                let r = reveal(p, pin);
+                let r = reveal(p, pin, GROWTH);
                 assert_eq!(
                     r.trailing * (r.controls * r.unpinned),
                     0.0,
