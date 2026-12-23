@@ -107,6 +107,61 @@ import UniformTypeIdentifiers
     #expect(!Self.exists(folder))
   }
 
+  @Test func onlyListedSitesKeepTheirStoredIcon() async throws {
+    let folder = Self.scratch()
+    let picture = try Self.picture(side: 32)
+    let hosts = ["listed.example", "port.example", "gone.example"]
+    let web = Web(Dictionary(uniqueKeysWithValues: hosts.map { ("https://\($0)/favicon.ico", picture) }))
+    let files = FaviconFiles(folder: folder)
+    let loader = FaviconLoader(files: files, fetch: web.fetch)
+    for host in hosts { #expect(await loader.load(for: "https://\(host)/page", isPrivate: false) != nil) }
+    await loader.dropUnlisted { nil }
+    #expect(await files.data(for: "gone.example") != nil)
+    await loader.dropUnlisted { ["https://LISTED.example", "http://port.example:8080"] }
+    #expect(await files.data(for: "listed.example") == picture)
+    #expect(await files.data(for: "port.example") == picture)
+    #expect(await files.data(for: "gone.example") == nil)
+    #expect(await loader.forget())
+  }
+
+  @Test func anIconStillLoadingIsStoredOnlyForAListedSite() async throws {
+    let folder = Self.scratch()
+    let picture = try Self.picture(side: 32)
+    let sites = ["listed", "gone", "opened"].map { "https://\($0).example/" }
+    let web = Web(Dictionary(uniqueKeysWithValues: sites.map { ($0 + "apple-touch-icon.png", picture) }))
+    let (release, releaseNow) = AsyncStream.makeStream(of: Void.self)
+    let gate = Task.detached { for await _ in release {} }
+    let files = FaviconFiles(folder: folder)
+    let dropped = Mutex(false)
+    let loader = FaviconLoader(files: files) { address in
+      let answer = await web.fetch(address)
+      await gate.value
+      if address.host() == "gone.example", !dropped.withLock({ $0 }) { try? await Task.sleep(for: .seconds(20)) }
+      return answer
+    }
+    let loading = { (site: String) async -> Task<CGImage?, Never> in
+      let load = Task { await loader.load(for: site, isPrivate: false) }
+      while !web.asked.withLock({ $0.contains(site + "apple-touch-icon.png") }) { await Task.yield() }
+      return load
+    }
+    let listed = await loading(sites[0])
+    let gone = await loading(sites[1])
+    var opened: Task<CGImage?, Never>?
+    await loader.dropUnlisted {
+      opened = await loading(sites[2])
+      releaseNow.finish()
+      return [sites[0]]
+    }
+    #expect(await listed.value != nil)
+    #expect(await gone.value == nil)
+    #expect(await opened?.value != nil)
+    #expect(await files.data(for: "listed.example") == picture)
+    #expect(await files.data(for: "gone.example") == nil)
+    dropped.withLock { $0 = true }
+    #expect(await loader.load(for: sites[1], isPrivate: false) != nil)
+    #expect(await loader.forget())
+  }
+
   @Test func storedIconsStayInTheirFolderAndUnderTheLimit() async throws {
     let folder = Self.scratch()
     let files = FaviconFiles(folder: folder, limit: 250)
@@ -129,23 +184,36 @@ import UniformTypeIdentifiers
     #expect(!Self.exists(folder))
   }
 
-  @Test func hugeImagesAreRefusedAndLargeOnesShrink() async throws {
-    #expect(await FaviconLoader.decode(try Self.picture(side: 4097)) == nil)
-    #expect(await FaviconLoader.decode(Data(count: FaviconLoader.largestFile + 1)) == nil)
-    #expect(await FaviconLoader.decode(Data("not an image".utf8)) == nil)
-    #expect(await FaviconLoader.decode(try Self.picture(side: 512))?.width == FaviconLoader.shownSide)
+  static func decode(_ data: Data) async -> CGImage? {
+    await WebImage.decode(data, shownSide: FaviconLoader.shownSide, largestSide: FaviconLoader.largestSide)
   }
 
-  @Test func nothingUsesTheSharedSession() throws {
+  @Test func nothingIsAskedUntilTheAppGivesItACheckedFetch() async {
+    #expect(await FaviconLoader().load(for: "https://news.example/", isPrivate: false) == nil)
+  }
+
+  @Test func hugeImagesAreRefusedAndLargeOnesShrink() async throws {
+    #expect(await Self.decode(try Self.picture(side: 4097)) == nil)
+    #expect(await Self.decode(Data("not an image".utf8)) == nil)
+    #expect(await Self.decode(try Self.picture(side: 512))?.width == FaviconLoader.shownSide)
+  }
+
+  static let sessionOwners: Set<String> = [
+    "ChatGPTAccount.swift", "CustomFilterLists.swift", "ResearchPageFetcher.swift", "SearchSystem.swift", "VoiceDownload.swift",
+  ]
+
+  @Test func onlyKnownFilesOpenTheirOwnConnections() throws {
     let iphone = URL(filePath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    var found: [String] = []
+    var owners = Set<String>()
     for folder in ["App", "Extensions", "ArdiaRuntime/Sources", "ArdiaUI/Sources"] {
       let files = try #require(FileManager.default.enumerator(at: iphone.appending(path: folder), includingPropertiesForKeys: nil))
       for case let file as URL in files where file.pathExtension == "swift" {
-        if try String(contentsOf: file, encoding: .utf8).contains("URLSession.shared") { found.append(file.lastPathComponent) }
+        let text = try String(contentsOf: file, encoding: .utf8)
+        #expect(!text.contains("URLSession.shared") && !text.contains("AsyncImage("), "\(file.lastPathComponent): load web images with PageImageFetcher")
+        if text.contains("URLSession(configuration:") { owners.insert(file.lastPathComponent) }
       }
     }
-    #expect(found.isEmpty, "The shared session keeps cookies and an on-disk cache for the whole app; use an ephemeral one")
+    #expect(owners == Self.sessionOwners, "An address a page chose must load through PageImageFetcher")
   }
 }

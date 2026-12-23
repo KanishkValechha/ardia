@@ -54,7 +54,13 @@ impl AppCoordinator {
         book.call_session(tab, book.calls.reachable(tab))
     }
 
-    pub(crate) fn refresh_call_session(&self, tab: &TabId) {
+    pub(crate) fn publish_media_access(&self, tab: &TabId) {
+        self.publish_tab_uses();
+        self.signal.emit(HostTopics::PAGE);
+        self.refresh_call_session(tab);
+    }
+
+    fn refresh_call_session(&self, tab: &TabId) {
         let capture = self.media_access(tab);
         let (reset, page) = {
             let mut bridge = self.bridge.lock();

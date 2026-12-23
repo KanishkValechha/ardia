@@ -65,7 +65,6 @@ const EXPANDED_BOTTOM: f32 = space::XS;
 pub const EXPANDED_HEIGHT: f32 = ROW_HEIGHT + SEEK_ROW + CONTROLS_ROW + EXPANDED_BOTTOM;
 pub const GROWTH: f32 = EXPANDED_HEIGHT - ROW_HEIGHT;
 pub const CALL_GROWTH: f32 = CONTROLS_ROW + EXPANDED_BOTTOM;
-pub const CALL_EXPANDED_HEIGHT: f32 = ROW_HEIGHT + CALL_GROWTH;
 const HOVER_SLOP: f32 = space::M;
 pub const EXPAND_MS: f32 = duration::ms(duration::MEDIUM);
 pub const COLLAPSE_MS: f32 = duration::ms(duration::MEDIUM);
@@ -1923,7 +1922,7 @@ mod tests {
 
     #[test]
     fn a_call_card_opens_to_76pt_with_its_controls_row_on_the_resting_row() {
-        assert_eq!(CALL_EXPANDED_HEIGHT, 76.0);
+        assert_eq!(ROW_HEIGHT + CALL_GROWTH, 76.0);
         assert_eq!(growth(true), CALL_GROWTH);
         assert_eq!(growth(false), GROWTH);
         let controls_centre_from_bottom = EXPANDED_BOTTOM + CONTROLS_ROW / 2.0;
@@ -1935,7 +1934,7 @@ mod tests {
         assert_eq!(reveal(1.0, 0.0, CALL_GROWTH).controls_lift, 0.0);
         assert_eq!(
             card_height(1.0, true, CALL_GROWTH),
-            CALL_EXPANDED_HEIGHT,
+            ROW_HEIGHT + CALL_GROWTH,
             "a call card has no seek row"
         );
     }

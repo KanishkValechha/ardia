@@ -12,6 +12,7 @@ use crate::host_data::MediaCapture;
 use crate::media::call::{CallControl, CallMute};
 use crate::media::mini_player::now_ms;
 use crate::media::session::NowPlaying;
+use crate::media::sidebar_player;
 use crate::mock::HostCall;
 
 fn capture(camera: bool, microphone: bool) -> MediaCapture {
@@ -221,9 +222,9 @@ fn an_open_call_card_is_compact_and_cannot_be_closed(cx: &mut TestAppContext) {
     call_in_background(cx, &browser, capture(true, true), None);
     open_card(&browser, cx);
     let card = browser.bounds(cx, "sidebar-player").expect("the card");
+    let open = sidebar_player::ROW_HEIGHT + sidebar_player::CALL_GROWTH;
     assert!(
-        (f32::from(card.size.height) - crate::media::sidebar_player::CALL_EXPANDED_HEIGHT).abs()
-            < 0.5,
+        (f32::from(card.size.height) - open).abs() < 0.5,
         "a call card opens to 76pt, not the song card's 94pt: {:?}",
         card.size.height
     );
