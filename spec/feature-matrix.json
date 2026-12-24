@@ -44,7 +44,7 @@
       "title": "Auto-archive inactive tabs",
       "core": "ardia-browsing-core",
       "macos": "shared",
-      "windows": "shared",
+      "windows": "tracked:#16038",
       "linux": "shared",
       "iphone": "shared",
       "android": "shared"
@@ -438,7 +438,7 @@
     },
     "cleanUpInactiveTabsAfterMinutes": {
       "macos": "shared",
-      "windows": "shared",
+      "windows": "tracked:#16038",
       "linux": "shared",
       "iphone": "shared",
       "android": "shared",
@@ -1640,9 +1640,9 @@
     },
     "cleanUpTabs": {
       "macos": "shared",
-      "windows": "shared",
+      "windows": "tracked:#16038",
       "linux": "shared",
-      "iphone": "tracked:#13832",
+      "iphone": "shared",
       "android": "shared",
       "mobileAction": "RunAutoArchive"
     },
@@ -1700,9 +1700,8 @@
       "macos": "shared",
       "windows": "shared",
       "linux": "shared",
-      "iphone": "shared",
-      "android": "shared",
-      "mobileBasis": "mobile-store-tab-groups"
+      "iphone": "tracked:#11987",
+      "android": "tracked:#11987"
     },
     "copyDiagnostics": {
       "macos": "implemented",
@@ -1751,9 +1750,8 @@
       "macos": "shared",
       "windows": "shared",
       "linux": "shared",
-      "iphone": "shared",
-      "android": "shared",
-      "mobileAction": "Open"
+      "iphone": "tracked:#11987",
+      "android": "tracked:#11987"
     },
     "emailPageLocation": {
       "macos": "implemented",
@@ -1822,8 +1820,8 @@
       "macos": "implemented",
       "windows": "implemented",
       "linux": "implemented",
-      "iphone": "implemented",
-      "android": "implemented"
+      "iphone": "tracked:#11987",
+      "android": "tracked:#11987"
     },
     "forward": {
       "macos": "implemented",
@@ -2008,9 +2006,8 @@
       "macos": "shared",
       "windows": "shared",
       "linux": "shared",
-      "iphone": "shared",
-      "android": "shared",
-      "mobileBasis": "mobile-store-tab-groups"
+      "iphone": "tracked:#11987",
+      "android": "tracked:#11987"
     },
     "newWindow": {
       "macos": "implemented",
@@ -2179,8 +2176,8 @@
       "macos": "implemented",
       "windows": "implemented",
       "linux": "implemented",
-      "iphone": "implemented",
-      "android": "implemented"
+      "iphone": "tracked:#11987",
+      "android": "tracked:#11987"
     },
     "restoreArcFolders": {
       "macos": "implemented",
