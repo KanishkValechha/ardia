@@ -85,7 +85,7 @@ const CHIP_DRIFT: f32 = space::M;
 const BACK_HOLD: usize = MAX_STACK;
 const PLAY_HOLD: usize = BACK_HOLD + 1;
 const AHEAD_HOLD: usize = PLAY_HOLD + 1;
-const PIP_HOLD: usize = AHEAD_HOLD + 1;
+pub(super) const PIP_HOLD: usize = AHEAD_HOLD + 1;
 const CLOSE_HOLD: usize = PIP_HOLD + 1;
 const PILL_HOLD: usize = CLOSE_HOLD + 1;
 const PLAY_HOLDS: [usize; 3] = [BACK_HOLD, PLAY_HOLD, AHEAD_HOLD];
@@ -1719,7 +1719,8 @@ fn card(
                     }),
             )
     });
-    let pill_room = if video { BUTTON + CONTROLS_GAP } else { 0.0 };
+    let pip = video && !call;
+    let pill_room = if pip { BUTTON + CONTROLS_GAP } else { 0.0 };
     let seek_row = if call { 0.0 } else { SEEK_ROW };
     let pill_bottom =
         height - (ROW_HEIGHT + r.controls_lift + seek_row + (CONTROLS_ROW + BUTTON) / 2.0);

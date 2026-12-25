@@ -11,7 +11,7 @@ const defaultScriptPath = new NativeURL("../src/page_script.js", import.meta.url
 
 const LATE_SECURE_OBJECTS = ["MediaKeySystemAccess", "MediaKeys", "MediaKeySession", "MediaKeyStatusMap", "Notification", "ServiceWorkerRegistration"];
 
-function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultScriptPath, top = true, idle = false, hidden = false, viewport = { width: 1280, height: 800 }, overrides = {} } = {}) {
+function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultScriptPath, top = true, idle = false, hidden = false, viewport = { width: 1280, height: 800 }, overrides = {}, onMessage = () => {} } = {}) {
   const source = readFileSync(scriptPath, "utf8");
   const messages = [];
   const frames = [];
@@ -627,6 +627,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   const installer = vm.runInContext(source, context);
   const receive = installer((kind, json) => {
     messages.push({ kind, data: JSON.parse(json) });
+    onMessage(kind);
   });
   for (const name of lateNames) delete sandbox[name];
   Object.assign(sandbox, { MediaKeySystemAccess, MediaKeys, MediaKeySession, MediaKeyStatusMap });
@@ -3311,7 +3312,7 @@ test("a click's live activation still asks for the screen", () => {
   assert.equal(asks().length, 1);
 });
 
-const callPage = ({ session = null, weakRef = WeakRef } = {}) => {
+const callPage = ({ session = null, weakRef = WeakRef, tabMute = { microphone: false, camera: false } } = {}) => {
   class MediaStreamTrack {
     #kind;
     #enabled = true;
@@ -3378,7 +3379,10 @@ const callPage = ({ session = null, weakRef = WeakRef } = {}) => {
       done(capture(constraints));
     }
   }
-  const env = loadPageScript({ overrides: { MediaStream, MediaStreamTrack, WeakRef: weakRef, navigator: new CallNavigator() } });
+  const answerWithMute = (kind) => {
+    if (kind === "callTracks" && tabMute) env.receive("call", JSON.stringify(tabMute));
+  };
+  const env = loadPageScript({ overrides: { MediaStream, MediaStreamTrack, WeakRef: weakRef, navigator: new CallNavigator() }, onMessage: answerWithMute });
   return { env, sending: (track) => sending.call(track), MediaStreamTrack, devices: env.sandbox.navigator.mediaDevices };
 };
 
@@ -3444,6 +3448,54 @@ test("tracks a page gets or clones after a mute start muted, and a remote or scr
   const [screen] = (await devices.getUserMedia({ video: { mandatory: { chromeMediaSource: "desktop" } } })).getTracks();
   assert.equal(sending(screen), true, "a screen capture is not the camera");
   assert.equal(callTrackReports(env), 1, "the frame reports once, however many tracks it opens");
+});
+
+const settledWithin = async (promise) => {
+  let settled = false;
+  promise.then(() => (settled = true));
+  await new Promise((resolve) => setImmediate(resolve));
+  return settled;
+};
+
+test("a frame that opens its first mic after the tab was muted gets the capture only once it knows the mute", async () => {
+  const muted = { microphone: true, camera: false };
+  const call = callPage();
+  await call.devices.getUserMedia({ audio: true });
+  call.env.receive("call", JSON.stringify(muted));
+
+  const late = callPage({ tabMute: null });
+  const opening = late.devices.getUserMedia({ audio: true });
+  assert.equal(await settledWithin(opening), false, "the page has no live mic while Ardia's answer is on its way");
+  assert.equal(callTrackReports(late.env), 1);
+  const second = late.devices.getUserMedia({ audio: true, video: true });
+  assert.equal(await settledWithin(second), false, "a second capture waits for the same answer");
+  late.env.receive("call", JSON.stringify(muted));
+  const [mic] = (await opening).getTracks();
+  const [again, camera] = (await second).getTracks();
+  assert.equal(late.sending(mic), false, "the mic was never heard");
+  assert.equal(late.sending(again), false);
+  assert.equal(late.sending(camera), true, "the camera isn't muted");
+  assert.equal(mic.enabled, true);
+
+  const legacy = callPage({ tabMute: null });
+  let given = null;
+  legacy.env.sandbox.navigator.webkitGetUserMedia({ audio: true }, (stream) => (given = stream));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(given, null, "the prefixed callback waits too");
+  legacy.env.receive("call", JSON.stringify(muted));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(legacy.sending(given.getTracks()[0]), false);
+});
+
+test("a capture Ardia never answers still reaches the page, and a late answer still mutes it", async () => {
+  const { env, sending, devices } = callPage({ tabMute: null });
+  const opening = devices.getUserMedia({ audio: true });
+  assert.equal(await settledWithin(opening), false);
+  env.flushTimers();
+  const [mic] = (await opening).getTracks();
+  assert.equal(sending(mic), true, "a lost answer can't leave the call without a mic");
+  env.receive("call", JSON.stringify({ microphone: true }));
+  assert.equal(sending(mic), false);
 });
 
 test("a stopped track is let go and a hostile call command mutes nothing", async () => {

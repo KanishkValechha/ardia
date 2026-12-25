@@ -177,7 +177,7 @@ impl CallBook {
             }
             call.frames.push(frame.to_owned());
         }
-        call.mute.any().then_some(call.mute)
+        Some(call.mute)
     }
 
     pub fn forget(&mut self, tab: &TabId) -> bool {
@@ -318,8 +318,8 @@ mod tests {
         let mut book = CallBook::default();
         assert_eq!(
             book.note_frame(&tab, "f1"),
-            None,
-            "nothing to send while unmuted"
+            Some(CallMute::default()),
+            "a frame holds its capture until it hears the tab's mute, so it always hears one"
         );
         let (mute, frames) = book.toggle(&tab, CallControl::Microphone).unwrap();
         assert_eq!(

@@ -215,6 +215,21 @@
   const openCallBook = () => (callBook ||= { kinds: new WeakMap(), enabled: new WeakMap() });
   const isCallTrack = (track) => callBook !== null && callBook.kinds.has(track);
   let callTracksReported = false;
+  const CALL_ANSWER_MS = 1000;
+  let callAnswer = null;
+  const awaitCallAnswer = () => {
+    let settle;
+    const settled = new Promise((resolve) => (settle = resolve));
+    const answer = {
+      settled,
+      settle: () => {
+        if (callAnswer === answer) callAnswer = null;
+        settle();
+      },
+    };
+    callAnswer = answer;
+    scheduleLater(answer.settle, CALL_ANSWER_MS);
+  };
   const installCallMute = () => {
     const trackProto = window.MediaStreamTrack && window.MediaStreamTrack.prototype;
     const streamProto = window.MediaStream && window.MediaStream.prototype;
@@ -253,6 +268,7 @@
       silence(track);
       if (callTracksReported) return;
       callTracksReported = true;
+      awaitCallAnswer();
       send("callTracks", {});
     };
     const fromDevice = (asked) => !!asked && !(typeof asked === "object" && (asked.chromeMediaSource || (asked.mandatory && asked.mandatory.chromeMediaSource)));
@@ -267,19 +283,26 @@
       guard(() => {
         for (const track of apply(tracksOf, stream, [])) if (kinds[apply(kindOf, track, [])]) adopt(track);
       })();
-      return stream;
     };
+    const onceAnswered = (give) => (callAnswer ? apply(promiseThen, callAnswer.settled, [give]) : give());
     devicesProto.getUserMedia = asNative(devicesProto.getUserMedia, (target, self, args) => {
       const kinds = deviceKinds(args[0]);
-      return apply(promiseThen, apply(target, self, args), [(stream) => adoptStream(stream, kinds)]);
+      const held = (stream) => {
+        adoptStream(stream, kinds);
+        return onceAnswered(() => stream);
+      };
+      return apply(promiseThen, apply(target, self, args), [held]);
     });
     const navigatorProto = Object.getPrototypeOf(navigator);
     if (navigatorProto && typeof navigatorProto.webkitGetUserMedia === "function")
       navigatorProto.webkitGetUserMedia = asNative(navigatorProto.webkitGetUserMedia, (target, self, args) => {
         const kinds = deviceKinds(args[0]);
         const done = args[1];
-        const adopted = typeof done === "function" ? (stream) => apply(done, undefined, [adoptStream(stream, kinds)]) : done;
-        return apply(target, self, [args[0], adopted, ...[...args].slice(2)]);
+        const held = (stream) => {
+          adoptStream(stream, kinds);
+          onceAnswered(() => apply(done, undefined, [stream]));
+        };
+        return apply(target, self, [args[0], typeof done === "function" ? held : done, ...[...args].slice(2)]);
       });
     if (typeof trackProto.clone === "function")
       trackProto.clone = asNative(trackProto.clone, (target, self, args) => {
@@ -310,6 +333,7 @@
       const live = liveCallTracks();
       for (const track of live) silence(track);
       if (!live.length) callTracksReported = false;
+      if (callAnswer) callAnswer.settle();
     };
   };
   installCallMute();

@@ -42,9 +42,18 @@ impl AppCoordinator {
     }
 
     pub(crate) fn note_call_frame(&self, tab: &TabId, frame: &str) {
-        let mute = self.bridge.lock().media.book.calls.note_frame(tab, frame);
+        let (mute, first) = {
+            let mut bridge = self.bridge.lock();
+            let calls = &mut bridge.media.book.calls;
+            let reachable = calls.reachable(tab);
+            let mute = calls.note_frame(tab, frame);
+            (mute, !reachable && calls.reachable(tab))
+        };
         if let Some(mute) = mute {
             self.send_call_mute(tab, mute, &[frame.to_owned()]);
+        }
+        if first {
+            self.signal.emit(HostTopics::PAGE);
         }
     }
 
@@ -94,6 +103,8 @@ mod tests {
     use crate::tab_lifecycle::tests::World;
     use ardia_engine::{EngineEvent, EngineTabId, MediaAccess, PageMessage};
     use ardia_ui::media::call::CAPTURE_GAP_WINDOW_MS;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn capture(world: &World, tab: EngineTabId, microphone: bool, camera: bool) {
         world.engine.emit(EngineEvent::MediaAccessChanged {
@@ -159,19 +170,37 @@ mod tests {
         );
         assert!(sent(&world, page, "call").is_empty());
 
+        let redraws = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&redraws);
+        let listening = world.app.signal.subscribe(HostTopics::PAGE, move |_| {
+            counted.fetch_add(1, Ordering::Relaxed);
+        });
         page_says(&world, page, "callTracks", "{}", "top");
+        assert_eq!(
+            redraws.load(Ordering::Relaxed),
+            1,
+            "the card redraws once Ardia can mute the call"
+        );
         page_says(&world, page, "callTracks", "{}", "embed");
-        assert!(
-            sent(&world, page, "call").is_empty(),
-            "nothing to send while unmuted"
+        assert_eq!(
+            redraws.load(Ordering::Relaxed),
+            1,
+            "a further frame changes nothing on the card"
+        );
+        drop(listening);
+        let live = serde_json::json!({ "microphone": false, "camera": false });
+        assert_eq!(
+            sent(&world, page, "call"),
+            vec![("top".to_owned(), live.clone()), ("embed".to_owned(), live)],
+            "each frame hears the tab's mute, even when nothing is muted, before its page gets the capture"
         );
         world
             .app
             .run_call_control(tab.clone(), CallControl::Microphone);
         let muted = serde_json::json!({ "microphone": true, "camera": false });
         assert_eq!(
-            sent(&world, page, "call"),
-            vec![
+            sent(&world, page, "call")[2..],
+            [
                 ("top".to_owned(), muted.clone()),
                 ("embed".to_owned(), muted.clone())
             ],

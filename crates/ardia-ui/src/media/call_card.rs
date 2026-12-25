@@ -4,8 +4,8 @@ use gpui::{AnyElement, Hsla, IntoElement, ParentElement, Styled, div, prelude::*
 
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::media::call_controls::{
-    CAPTURE_DOT, CARD_BUTTON, DEVICE_GAP, call_mute, call_status, capture_dot, device_group,
-    leave_call,
+    CAPTURE_DOT, CARD_BUTTON, DEVICE_GAP, call_mute, call_pip_button, call_status, capture_dot,
+    device_group, leave_call,
 };
 use crate::media::mini_player::{muted, next_elapsed_tick_ms, now_ms, tabular_label};
 use crate::media::session::{NowPlaying, Session, format_time};
@@ -164,8 +164,17 @@ pub fn call_controls_row(
     live: bool,
 ) -> AnyElement {
     let pill_open = pill_openness(key, &tab.id, crate::sidebar::motion_clock::now());
+    let pip = call_pip_button(c, key, tab, now, live, motion_key);
     let motion_key = Some(motion_key);
     let devices = 2.0 * CARD_BUTTON + DEVICE_GAP + TRAILING_INSET;
+    let speaker_end = ROW_INSET + space::XXS + BUTTON;
+    let pip_gap =
+        ((card_width(c) - speaker_end - 2.0 * CARD_BUTTON - devices) / 3.0).clamp(0.0, space::XS);
+    let (before_leave, after_leave) = if pip.is_some() {
+        (speaker_end + CARD_BUTTON + 2.0 * pip_gap, pip_gap)
+    } else {
+        (ROW_INSET + BUTTON + space::S, space::S)
+    };
     div()
         .relative()
         .h(px(CONTROLS_ROW))
@@ -188,7 +197,7 @@ pub fn call_controls_row(
                                 .flex_grow_1()
                                 .flex_shrink_1()
                                 .flex_basis(px(devices))
-                                .min_w(px(ROW_INSET + BUTTON + space::S)),
+                                .min_w(px(before_leave)),
                         )
                         .child(leave)
                         .child(
@@ -196,11 +205,22 @@ pub fn call_controls_row(
                                 .flex_grow_1()
                                 .flex_shrink_0()
                                 .flex_basis(px(0.0))
-                                .min_w(px(space::S)),
+                                .min_w(px(after_leave)),
                         )
                     },
                 )
                 .child(device_group(c, key, tab, live, motion_key)),
         )
+        .children(pip.map(|pip| {
+            div()
+                .absolute()
+                .left(px(speaker_end + pip_gap))
+                .top_0()
+                .bottom_0()
+                .flex()
+                .items_center()
+                .opacity(1.0 - pill_open)
+                .child(pip)
+        }))
         .into_any_element()
 }

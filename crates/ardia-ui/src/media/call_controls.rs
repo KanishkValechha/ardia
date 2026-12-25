@@ -12,9 +12,9 @@ use crate::HostCommand;
 use crate::host::UiHost;
 use crate::host_data::MediaCapture;
 use crate::media::call::{CallControl, CallMute};
-use crate::media::mini_player::{mute_title, muted, toggle_mute};
+use crate::media::mini_player::{mute_title, muted, pip_control, toggle_mute};
 use crate::media::session::NowPlaying;
-use crate::media::sidebar_player::{CALL_HOLDS, keyboard_button};
+use crate::media::sidebar_player::{CALL_HOLDS, PIP_HOLD, keyboard_button};
 use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::IconButton;
 use crate::primitives::controls::tooltip;
@@ -377,6 +377,35 @@ pub fn leave_call(
     leave_button(now).map(|button| {
         let id = format!("{key}:{}", button.slot);
         call_button(c, id, tab, button, enabled, motion_key)
+    })
+}
+
+pub fn call_pip_button(
+    c: &Chrome,
+    key: &str,
+    tab: &Tab,
+    now: &NowPlaying,
+    enabled: bool,
+    motion_key: &str,
+) -> Option<AnyElement> {
+    let open = c.host.media_pip_open(&tab.id);
+    (now.has_video || open).then(|| {
+        let (icon, tip) = pip_control(open);
+        let host = Arc::clone(c.host);
+        let toggled = tab.id.clone();
+        card_button(
+            c,
+            format!("{key}:pip"),
+            Face {
+                icon,
+                tip,
+                note: None,
+                ink: Ink::Live,
+            },
+            enabled,
+            Some((motion_key.to_owned(), PIP_HOLD)),
+            move |_, _| host.send(HostCommand::ToggleMediaPip(toggled.clone())),
+        )
     })
 }
 

@@ -294,6 +294,82 @@ fn leave_call_centers_on_the_card_and_never_overlaps_its_neighbours_at_minimum_w
 }
 
 #[gpui::test]
+fn a_video_call_keeps_picture_in_picture_on_its_card(cx: &mut TestAppContext) {
+    crate::sidebar::motion_clock::step_by_hand();
+    let browser = Browser::open(cx);
+    let video_call = report(serde_json::json!({
+        "title": "Standup",
+        "playbackState": "playing",
+        "duration": null,
+        "hasVideo": true,
+        "actions": ["hangup"],
+        "controllable": true,
+    }));
+    let tab = call_in_background(cx, &browser, capture(true, true), video_call);
+    let key = card_key(&browser);
+    for width in [
+        ardia_theme::layout::DEFAULT_SIDEBAR_WIDTH,
+        ardia_theme::layout::SIDEBAR_MIN_WIDTH,
+    ] {
+        set_sidebar_width(&browser, cx, width);
+        open_card(&browser, cx);
+        let row = [
+            "mute",
+            "pip",
+            "call-hang-up",
+            "call-camera",
+            "call-microphone",
+        ]
+        .map(|slot| {
+            browser
+                .bounds(cx, leak(format!("{key}:{slot}")))
+                .unwrap_or_else(|| panic!("width {width}: {slot}"))
+        });
+        for pair in row.windows(2) {
+            assert!(
+                pair[0].origin.x + pair[0].size.width <= pair[1].origin.x,
+                "width {width}: {:?} overlaps {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+        if width == ardia_theme::layout::DEFAULT_SIDEBAR_WIDTH {
+            let card = browser.bounds(cx, "sidebar-player").expect("the card");
+            let off_center = f32::from(row[2].center().x - card.center().x).abs();
+            assert!(
+                off_center < 0.5,
+                "Leave Call sits {off_center}pt off the card's center"
+            );
+        }
+    }
+    assert!(says(&browser, cx, "Picture in Picture"));
+    browser.click(cx, leak(format!("{key}:pip")));
+    assert!(
+        browser
+            .host
+            .calls()
+            .iter()
+            .any(|call| matches!(call, HostCall::Pip(at) if *at == tab)),
+        "the button opens Picture in Picture"
+    );
+
+    browser.host.set_now_playing(&tab, None, now_ms());
+    browser.redraw(cx);
+    assert!(
+        !shown(&browser, cx, &key, "pip"),
+        "a call with no video has nothing to pop out"
+    );
+    browser.host.set_media_pip_open(&tab, true);
+    browser.redraw(cx);
+    open_card(&browser, cx);
+    assert!(
+        says(&browser, cx, "Exit Picture in Picture"),
+        "an open Picture in Picture can always be closed"
+    );
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
 fn a_song_in_a_tab_using_the_mic_keeps_its_playback_controls(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     call_in_background(cx, &browser, capture(false, true), song());
