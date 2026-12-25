@@ -13,9 +13,9 @@ use gpui::{
 
 use crate::HostCommand;
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
-use crate::media::call::{CallControl, CallMute};
+use crate::media::call::CallControl;
 use crate::media::call_card::{call_controls_row, call_marks, call_tick_ms, call_title};
-use crate::media::call_controls::{call_mute, gone_holds, resting_call_button, shown_controls};
+use crate::media::call_controls::{gone_holds, resting_call_button, shown_controls};
 use crate::media::marquee::marquee;
 use crate::media::mini_player::{
     animating, artwork, end_seek, mute_title, muted, next_elapsed_tick_ms, next_remaining_tick_ms,
@@ -938,7 +938,7 @@ fn controls(
     enabled: bool,
 ) -> AnyElement {
     let icons = transport_icons(&session.now);
-    let call = session.now.is_call(c.host.media_access(&tab.id));
+    let call = session.is_call(c.host.media_access(&tab.id));
     let playing = session.now.is_playing();
     let video = session.now.has_video || c.host.media_pip_open(&tab.id);
     let pip = c.host.media_pip_open(&tab.id);
@@ -1086,7 +1086,7 @@ fn row(
     step: &Stepped,
     motion_key: Option<&str>,
 ) -> AnyElement {
-    let call = session.now.is_call(c.host.media_access(&tab.id));
+    let call = session.is_call(c.host.media_access(&tab.id));
     let title = session_title(tab, session);
     let artist = session_artist(tab, session);
     let reset = format!("{title}|{artist}");
@@ -1234,7 +1234,7 @@ fn sidebar_tick_ms(
 }
 
 fn shows_time_left(c: &Chrome, tab: &TabId, session: &Session) -> bool {
-    !session.now.is_call(c.host.media_access(tab))
+    !session.is_call(c.host.media_access(tab))
         && session.now.is_playing()
         && session.now.duration.is_some()
 }
@@ -1322,7 +1322,7 @@ fn reserved_slot(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<AnyEle
     let siblings = Siblings::of(players.len() - 1, card_width(c));
     let call = players
         .first()
-        .is_some_and(|(tab, _, s)| s.now.is_call(c.host.media_access(tab)));
+        .is_some_and(|(tab, _, s)| s.is_call(c.host.media_access(tab)));
     let now = crate::sidebar::motion_clock::now();
     let height = MOTIONS.with(|m| {
         m.borrow().get(&motion_key).map_or(ROW_HEIGHT, |m| {
@@ -1460,9 +1460,9 @@ fn card(
     });
     let siblings = Siblings::of(others.len(), card_width(c));
     let opens_by_keyboard = visible && siblings.slots() == 0 && siblings.stacked > 0;
-    let call = session.now.is_call(c.host.media_access(&tab_id));
+    let call = session.is_call(c.host.media_access(&tab_id));
     let call_controls = call.then(|| shown_controls(c, &tab_id, &session.now));
-    let closable = !call_mute(c, &tab_id).is_some_and(CallMute::any);
+    let closable = !session.holds_mute(c.host.media_access(&tab_id));
     let video = session.now.has_video || c.host.media_pip_open(&tab_id);
     with_motion(&motion_key, |m| {
         m.keep_rows(siblings.stacked, opens_by_keyboard);

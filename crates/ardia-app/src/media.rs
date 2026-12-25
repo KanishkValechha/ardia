@@ -193,6 +193,8 @@ impl AppCoordinator {
                 };
                 if let Some(tab) = tab {
                     self.media_page_message(&tab, message);
+                } else {
+                    self.answer_unlisted_call_frame(event);
                 }
             }
             EngineEvent::RendererGone { tab, .. } => {
@@ -279,7 +281,7 @@ impl AppCoordinator {
                     ardia_telemetry::counts::add("autoplay_plays_blocked", count);
                 }
             }
-            "callTracks" => self.note_call_frame(tab, &message.frame_id),
+            "callTracks" => self.note_call_frame(tab, message),
             "hello" => {
                 let discarded = self
                     .store

@@ -11,7 +11,13 @@ impl MockUiHost {
             .lock()
             .media_access
             .insert(tab.clone(), access);
-        self.media.lock().note_call_capture(tab, access);
+        {
+            let mut media = self.media.lock();
+            media.note_call_capture(tab, access);
+            if access.calling() {
+                media.calls.note_frame(tab, "top");
+            }
+        }
         self.signal.emit(HostTopics::PAGE);
     }
 

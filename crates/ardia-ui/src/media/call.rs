@@ -161,6 +161,12 @@ impl CallBook {
         Some((call.mute, call.frames.clone()))
     }
 
+    pub fn holds_mute(&self, tab: &TabId) -> bool {
+        self.tabs.get(tab).is_some_and(|call| {
+            !call.frames.is_empty() && call.capture.calling() && call.mute.any()
+        })
+    }
+
     pub fn note_frame(&mut self, tab: &TabId, frame: &str) -> Option<CallMute> {
         if frame.is_empty() {
             return None;
@@ -168,11 +174,24 @@ impl CallBook {
         let call = self.tabs.entry(tab.clone()).or_default();
         if !call.frames.iter().any(|known| known == frame) {
             if call.frames.len() >= MAX_CALL_FRAMES {
-                call.frames.remove(0);
+                return None;
             }
             call.frames.push(frame.to_owned());
         }
         Some(call.mute)
+    }
+
+    pub fn release_frame(&mut self, tab: &TabId, frame: &str) {
+        if let Some(call) = self.tabs.get_mut(tab) {
+            call.frames.retain(|known| known != frame);
+        }
+    }
+
+    pub fn frames(&self, tab: &TabId) -> Vec<String> {
+        self.tabs
+            .get(tab)
+            .map(|call| call.frames.clone())
+            .unwrap_or_default()
     }
 
     pub fn forget(&mut self, tab: &TabId) -> bool {
@@ -181,6 +200,16 @@ impl CallBook {
 
     pub fn retain(&mut self, keep: impl Fn(&TabId) -> bool) {
         self.tabs.retain(|tab, _| keep(tab));
+    }
+}
+
+impl Session {
+    pub fn holds_mute(&self, capture: MediaCapture) -> bool {
+        capture.calling() && self.call.is_some_and(CallMute::any)
+    }
+
+    pub fn is_call(&self, capture: MediaCapture) -> bool {
+        self.now.is_call(capture) || self.holds_mute(capture)
     }
 }
 
@@ -379,7 +408,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_keeps_at_most_sixteen_call_frames() {
+    fn a_full_tab_turns_a_new_call_frame_away_and_never_drops_one_that_captures() {
         let tab = TabId::new("t");
         let mut book = CallBook::default();
         assert_eq!(book.note_frame(&tab, ""), None);
@@ -389,6 +418,38 @@ mod tests {
         }
         let (_, frames) = book.toggle(&tab, CallControl::Microphone).unwrap();
         assert_eq!(frames.len(), MAX_CALL_FRAMES);
-        assert_eq!(frames.first().map(String::as_str), Some("f24"));
+        assert_eq!(
+            frames.first().map(String::as_str),
+            Some("f0"),
+            "the first frame may still be the one sending the mic"
+        );
+        assert_eq!(
+            book.note_frame(&tab, "late"),
+            None,
+            "a frame turned away hears no answer, so it stays silent and asks again"
+        );
+        book.release_frame(&tab, "f3");
+        assert!(book.note_frame(&tab, "late").is_some_and(CallMute::any));
+        assert!(!book.frames(&tab).contains(&"f3".to_owned()));
+    }
+
+    #[test]
+    fn a_mute_is_held_only_while_a_frame_captures() {
+        let tab = TabId::new("t");
+        let mut book = CallBook::default();
+        book.note_capture(&tab, mic(), 0.0);
+        book.note_frame(&tab, "f1");
+        assert!(!book.holds_mute(&tab));
+        book.toggle(&tab, CallControl::Microphone);
+        assert!(book.holds_mute(&tab));
+        book.note_capture(&tab, MediaCapture::default(), 10_000.0);
+        assert!(
+            !book.holds_mute(&tab),
+            "a call that ended leaves nothing to unmute"
+        );
+        book.note_capture(&tab, mic(), 10_001.0);
+        assert!(book.holds_mute(&tab));
+        book.release_frame(&tab, "f1");
+        assert!(!book.holds_mute(&tab), "no frame is left to unmute");
     }
 }

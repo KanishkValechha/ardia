@@ -627,7 +627,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   const installer = vm.runInContext(source, context);
   const receive = installer((kind, json) => {
     messages.push({ kind, data: JSON.parse(json) });
-    onMessage(kind);
+    onMessage(kind, messages.at(-1).data);
   });
   for (const name of lateNames) delete sandbox[name];
   Object.assign(sandbox, { MediaKeySystemAccess, MediaKeys, MediaKeySession, MediaKeyStatusMap });
@@ -3312,6 +3312,9 @@ test("a click's live activation still asks for the screen", () => {
   assert.equal(asks().length, 1);
 });
 
+const captureSources = new WeakMap();
+const captureSourceOf = (track) => captureSources.get(track);
+
 const callPage = ({ session = null, weakRef = WeakRef, tabMute = { microphone: false, camera: false } } = {}) => {
   class MediaStreamTrack {
     #kind;
@@ -3361,7 +3364,13 @@ const callPage = ({ session = null, weakRef = WeakRef, tabMute = { microphone: f
       return new MediaStream(this.#tracks.map((track) => engineClone.call(track)));
     }
   }
-  const capture = (constraints) => new MediaStream([...(constraints.audio ? [new MediaStreamTrack("audio")] : []), ...(constraints.video ? [new MediaStreamTrack("video")] : [])]);
+  const captured = (kind, asked) => {
+    if (!asked) return [];
+    const track = new MediaStreamTrack(kind);
+    captureSources.set(track, asked.mandatory?.chromeMediaSource);
+    return [track];
+  };
+  const capture = (constraints) => new MediaStream([...captured("audio", constraints.audio), ...captured("video", constraints.video)]);
   class MediaDevices {
     getUserMedia(constraints) {
       return Promise.resolve(capture(constraints));
@@ -3379,14 +3388,14 @@ const callPage = ({ session = null, weakRef = WeakRef, tabMute = { microphone: f
       done(capture(constraints));
     }
   }
-  const answerWithMute = (kind) => {
-    if (kind === "callTracks" && tabMute) env.receive("call", JSON.stringify(tabMute));
+  const answerWithMute = (kind, data) => {
+    if (kind === "callTracks" && data.held && tabMute) env.receive("call", JSON.stringify(tabMute));
   };
   const env = loadPageScript({ overrides: { MediaStream, MediaStreamTrack, WeakRef: weakRef, navigator: new CallNavigator() }, onMessage: answerWithMute });
   return { env, sending: (track) => sending.call(track), MediaStreamTrack, devices: env.sandbox.navigator.mediaDevices };
 };
 
-const callTrackReports = (env) => env.messages.filter((m) => m.kind === "callTracks").length;
+const callTrackReports = (env) => env.messages.filter((m) => m.kind === "callTracks" && m.data.held).length;
 
 test("muting the microphone from the call card silences the page's mic track while the page still sees it on", async () => {
   const { env, sending, devices } = callPage();
@@ -3487,15 +3496,62 @@ test("a frame that opens its first mic after the tab was muted gets the capture 
   assert.equal(legacy.sending(given.getTracks()[0]), false);
 });
 
-test("a capture Ardia never answers still reaches the page, and a late answer still mutes it", async () => {
+test("a capture Ardia is slow to answer reaches the page silent, and the frame asks until it hears", async () => {
   const { env, sending, devices } = callPage({ tabMute: null });
   const opening = devices.getUserMedia({ audio: true });
   assert.equal(await settledWithin(opening), false);
-  env.flushTimers();
+  env.runDueTimers(1000);
   const [mic] = (await opening).getTracks();
-  assert.equal(sending(mic), true, "a lost answer can't leave the call without a mic");
+  assert.equal(sending(mic), false, "nobody hears a mic whose mute isn't known yet");
+  assert.equal(mic.enabled, true, "the page can carry on with its call");
+  assert.equal(callTrackReports(env), 2, "a lost answer is asked for again");
+  const [again] = (await devices.getUserMedia({ audio: true })).getTracks();
+  assert.equal(sending(again), false, "a later capture is just as quiet");
   env.receive("call", JSON.stringify({ microphone: true }));
-  assert.equal(sending(mic), false);
+  assert.ok(!sending(mic) && !sending(again));
+  env.receive("call", JSON.stringify({ microphone: false }));
+  assert.ok(sending(mic) && sending(again), "the answer lets both be heard");
+  env.runDueTimers(1000);
+  assert.equal(callTrackReports(env), 2, "an answered frame stops asking");
+});
+
+test("a frame lets go of its place once it captures nothing or its page goes", async () => {
+  const released = (env) => env.messages.filter((m) => m.kind === "callTracks" && m.data.held === false).length;
+  const { env, devices } = callPage();
+  const [mic] = (await devices.getUserMedia({ audio: true })).getTracks();
+  env.receive("call", JSON.stringify({ microphone: false }));
+  assert.equal(released(env), 0, "a capturing frame keeps its place");
+  mic.stop();
+  env.receive("call", JSON.stringify({ microphone: false }));
+  env.receive("call", JSON.stringify({ microphone: false }));
+  assert.equal(released(env), 1, "an idle frame leaves once");
+  await devices.getUserMedia({ audio: true });
+  env.sandbox.dispatchEvent(new env.sandbox.Event("pagehide", { isTrusted: false }));
+  assert.equal(released(env), 1, "a page can't fake it");
+  env.sandbox.dispatchEvent(new env.sandbox.Event("pagehide"));
+  assert.equal(released(env), 2);
+});
+
+test("a page that answers differently each time its constraints are read still can't slip a mic past the mute", async () => {
+  const flips = (...values) => () => (values.length > 1 ? values.shift() : values[0]);
+  const { env, sending, devices } = callPage();
+  await devices.getUserMedia({ audio: true });
+  env.receive("call", JSON.stringify({ microphone: true, camera: true }));
+  const audioFlips = flips(false, true);
+  const source = flips("desktop", undefined);
+  const mandatory = flips(undefined, { chromeMediaSource: "desktop" }, undefined);
+  const asks = [
+    { get audio() { return audioFlips(); }, video: true },
+    { audio: { mandatory: { get chromeMediaSource() { return source(); } } }, video: true },
+    { audio: { get mandatory() { return mandatory(); } } },
+    { audio: { chromeMediaSource: "desktop" } },
+    { audio: { mandatory: { chromeMediaSource: "made-up" } } },
+  ];
+  for (const [n, asked] of asks.entries()) {
+    const stream = await devices.getUserMedia(asked);
+    for (const track of stream.getTracks())
+      if (captureSourceOf(track) !== "desktop") assert.equal(sending(track), false, `ask ${n}: ${track.kind} from a device`);
+  }
 });
 
 test("a stopped track is let go and a hostile call command mutes nothing", async () => {

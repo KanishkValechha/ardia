@@ -460,6 +460,51 @@ fn a_song_in_a_tab_using_the_mic_keeps_its_playback_controls(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_song_that_starts_while_the_mic_is_muted_keeps_the_unmute_button(cx: &mut TestAppContext) {
+    crate::sidebar::motion_clock::step_by_hand();
+    let browser = Browser::open(cx);
+    let tab = call_in_background(cx, &browser, capture(false, true), None);
+    let key = card_key(&browser);
+    let press_mic = || {
+        browser.host.send(crate::HostCommand::Call(
+            tab.clone(),
+            CallControl::Microphone,
+        ));
+    };
+    press_mic();
+    browser.host.set_now_playing(&tab, song(), now_ms());
+    browser.redraw(cx);
+    open_card(&browser, cx);
+    assert!(
+        says(&browser, cx, "Unmute Microphone"),
+        "the site still sees its mic on, so only this card can unmute it"
+    );
+    assert!(!shown(&browser, cx, &key, "close"));
+    press_mic();
+    browser.redraw(cx);
+    assert!(
+        shown(&browser, cx, &key, "play:true"),
+        "the song gets its controls back once nothing is muted"
+    );
+
+    press_mic();
+    browser.host.set_media_access(&tab, MediaCapture::default());
+    browser.redraw(cx);
+    open_card(&browser, cx);
+    assert!(
+        shown(&browser, cx, &key, "play:true"),
+        "a mute left over from a call that ended doesn't turn a song into one"
+    );
+    browser.click(cx, leak(format!("{key}:close")));
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "sidebar-player").is_none(),
+        "and its player closes"
+    );
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
 fn a_pinned_tab_on_a_call_shows_its_mic_in_the_hover_player(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let call = browser.new_tab(cx, "https://chat.example.com/voice");

@@ -627,7 +627,7 @@ pub fn mini_player(
     let playing = session.now.is_playing();
     let controls_x = WIDTH - INSET - CONTROLS_WIDTH;
     let tracks = session.now.has_track_controls();
-    let call = session.now.is_call(c.host.media_access(&tab.id));
+    let call = session.is_call(c.host.media_access(&tab.id));
     let text_width = if call {
         WIDTH - TEXT_X - INSET
     } else {

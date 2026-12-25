@@ -33,7 +33,7 @@
     });
     return disguised;
   };
-  const { keys, setPrototypeOf } = Object;
+  const { keys, setPrototypeOf, create: createFrom } = Object;
   const { isArray } = Array;
   const { isFinite } = Number;
   const plain = (value, depth) => {
@@ -214,22 +214,9 @@
   let callBook = null;
   const openCallBook = () => (callBook ||= { kinds: new WeakMap(), enabled: new WeakMap() });
   const isCallTrack = (track) => callBook !== null && callBook.kinds.has(track);
-  let callTracksReported = false;
+  let callKnown = false;
   const CALL_ANSWER_MS = 1000;
   let callAnswer = null;
-  const awaitCallAnswer = () => {
-    let settle;
-    const settled = new Promise((resolve) => (settle = resolve));
-    const answer = {
-      settled,
-      settle: () => {
-        if (callAnswer === answer) callAnswer = null;
-        settle();
-      },
-    };
-    callAnswer = answer;
-    scheduleLater(answer.settle, CALL_ANSWER_MS);
-  };
   const installCallMute = () => {
     const trackProto = window.MediaStreamTrack && window.MediaStreamTrack.prototype;
     const streamProto = window.MediaStream && window.MediaStream.prototype;
@@ -255,7 +242,27 @@
       }
       return live;
     };
-    const silence = (track) => apply(writeEnabled, track, [callBook.enabled.get(track) && !callMute[callBook.kinds.get(track)]]);
+    const silence = (track) => apply(writeEnabled, track, [callKnown && callBook.enabled.get(track) && !callMute[callBook.kinds.get(track)]]);
+    const releaseCallFrame = () => {
+      const answer = callAnswer;
+      callKnown = false;
+      callAnswer = null;
+      send("callTracks", { held: false });
+      if (answer) answer.settle();
+    };
+    const askForCallMute = () => {
+      const answer = { settle: null, settled: null, unheard: [] };
+      answer.settled = new Promise((resolve) => (answer.settle = resolve));
+      callAnswer = answer;
+      const ask = guard(() => {
+        if (callAnswer !== answer) return;
+        if (!liveCallTracks().length) return releaseCallFrame();
+        scheduleLater(ask, CALL_ANSWER_MS);
+        send("callTracks", { held: true });
+      });
+      scheduleLater(answer.settle, CALL_ANSWER_MS);
+      ask();
+    };
     const adopt = (track, wanted) => {
       if (isCallTrack(track)) return;
       const kind = apply(kindOf, track, []);
@@ -266,17 +273,26 @@
       book.enabled.set(track, wanted === undefined ? apply(readEnabled, track, []) : wanted);
       callTracks.add(new Weak(track));
       silence(track);
-      if (callTracksReported) return;
-      callTracksReported = true;
-      awaitCallAnswer();
-      send("callTracks", {});
+      if (!callKnown && !callAnswer) askForCallMute();
+      if (callAnswer) callAnswer.unheard.push(track);
     };
-    const fromDevice = (asked) => !!asked && !(typeof asked === "object" && (asked.chromeMediaSource || (asked.mandatory && asked.mandatory.chromeMediaSource)));
-    const deviceKinds = (constraints) => {
+    const SCREEN_SOURCES = setPrototypeOf({ desktop: true, screen: true, system: true, tab: true }, null);
+    const isObject = (value) => (typeof value === "object" && value !== null) || typeof value === "function";
+    const readOnce = (asked) => {
+      const read = isObject(asked) ? asked.mandatory : null;
+      if (!isObject(read)) return { asked, fromDevice: !!asked };
+      const mandatory = { ...read };
+      return { asked: { ...asked, mandatory }, fromDevice: SCREEN_SOURCES[mandatory.chromeMediaSource] !== true };
+    };
+    const readRequest = (constraints) => {
+      if (!isObject(constraints)) return { constraints, kinds: { audio: true, video: true } };
       try {
-        return { audio: fromDevice(constraints && constraints.audio), video: fromDevice(constraints && constraints.video) };
+        const audio = readOnce(constraints.audio);
+        const video = readOnce(constraints.video);
+        const own = (value) => ({ value, enumerable: true, configurable: true, writable: true });
+        return { constraints: createFrom(constraints, { audio: own(audio.asked), video: own(video.asked) }), kinds: { audio: audio.fromDevice, video: video.fromDevice } };
       } catch (e) {
-        return { audio: false, video: false };
+        return { constraints, kinds: { audio: true, video: true } };
       }
     };
     const adoptStream = (stream, kinds) => {
@@ -286,23 +302,23 @@
     };
     const onceAnswered = (give) => (callAnswer ? apply(promiseThen, callAnswer.settled, [give]) : give());
     devicesProto.getUserMedia = asNative(devicesProto.getUserMedia, (target, self, args) => {
-      const kinds = deviceKinds(args[0]);
+      const { constraints, kinds } = readRequest(args[0]);
       const held = (stream) => {
         adoptStream(stream, kinds);
         return onceAnswered(() => stream);
       };
-      return apply(promiseThen, apply(target, self, args), [held]);
+      return apply(promiseThen, apply(target, self, args.length ? [constraints] : args), [held]);
     });
     const navigatorProto = Object.getPrototypeOf(navigator);
     if (navigatorProto && typeof navigatorProto.webkitGetUserMedia === "function")
       navigatorProto.webkitGetUserMedia = asNative(navigatorProto.webkitGetUserMedia, (target, self, args) => {
-        const kinds = deviceKinds(args[0]);
+        const { constraints, kinds } = readRequest(args[0]);
         const done = args[1];
         const held = (stream) => {
           adoptStream(stream, kinds);
           onceAnswered(() => apply(done, undefined, [stream]));
         };
-        return apply(target, self, [args[0], typeof done === "function" ? held : done, ...[...args].slice(2)]);
+        return apply(target, self, [constraints, typeof done === "function" ? held : done, ...[...args].slice(2)]);
       });
     if (typeof trackProto.clone === "function")
       trackProto.clone = asNative(trackProto.clone, (target, self, args) => {
@@ -330,11 +346,16 @@
     handlers.call = ({ microphone, camera }) => {
       callMute.audio = microphone === true;
       callMute.video = camera === true;
+      if (!callKnown && !callAnswer) return;
       const live = liveCallTracks();
+      if (!live.length) return releaseCallFrame();
+      const answer = callAnswer;
+      callKnown = true;
+      callAnswer = null;
       for (const track of live) silence(track);
-      if (!live.length) callTracksReported = false;
-      if (callAnswer) callAnswer.settle();
+      if (answer) answer.settle();
     };
+    addEventListener("pagehide", guard((e) => e.isTrusted && (callKnown || callAnswer) && releaseCallFrame()));
   };
   installCallMute();
 

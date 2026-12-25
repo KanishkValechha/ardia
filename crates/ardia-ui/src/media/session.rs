@@ -493,7 +493,7 @@ impl MediaBook {
     pub fn has_player(&self, tab: &TabId) -> bool {
         self.sessions.get(tab).is_some_and(|s| {
             s.now.controllable
-                && (!self.dismissed.contains(tab) || self.calls.mute(tab).any())
+                && (!self.dismissed.contains(tab) || self.calls.holds_mute(tab))
                 && s.played_at > 0.0
                 && s.now.playback != Playback::None
         })
@@ -504,7 +504,8 @@ impl MediaBook {
             && self.sessions.get(tab).is_some_and(|s| {
                 s.played_at > 0.0
                     && (mini_player_candidate(s)
-                        || (s.now.controllable && s.now.is_call(self.calls.capture(tab))))
+                        || (s.now.controllable && s.now.is_call(self.calls.capture(tab)))
+                        || self.calls.holds_mute(tab))
             })
     }
 
@@ -630,7 +631,7 @@ impl MediaBook {
     ) -> Vec<TabId> {
         self.hidden_player_tabs(state, window, profile)
             .into_iter()
-            .filter(|id| !self.left_paused.contains(id))
+            .filter(|id| !self.left_paused.contains(id) || self.calls.holds_mute(id))
             .collect()
     }
 

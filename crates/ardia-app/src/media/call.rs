@@ -1,4 +1,4 @@
-use ardia_engine::TabCommand;
+use ardia_engine::{EngineEvent, PageMessage, TabCommand};
 use ardia_state::TabId;
 use ardia_ui::UiHost;
 use ardia_ui::host_data::HostTopics;
@@ -17,6 +17,15 @@ pub fn call_mute_commands(mute: CallMute, frames: &[String]) -> Vec<TabCommand> 
             json: json.clone(),
         })
         .collect()
+}
+
+fn holds_tracks(message: &PageMessage) -> bool {
+    message
+        .data()
+        .as_ref()
+        .and_then(|data| data.get("held"))
+        .and_then(serde_json::Value::as_bool)
+        != Some(false)
 }
 
 impl AppCoordinator {
@@ -41,19 +50,42 @@ impl AppCoordinator {
         self.wake_lifecycle();
     }
 
-    pub(crate) fn note_call_frame(&self, tab: &TabId, frame: &str) {
-        let (mute, first) = {
+    pub(crate) fn note_call_frame(&self, tab: &TabId, message: &PageMessage) {
+        let frame = message.frame_id.as_str();
+        let (mute, frames, changed) = {
             let mut bridge = self.bridge.lock();
             let calls = &mut bridge.media.book.calls;
             let reachable = calls.reachable(tab);
-            let mute = calls.note_frame(tab, frame);
-            (mute, !reachable && calls.reachable(tab))
+            let (mute, frames) = if !holds_tracks(message) {
+                calls.release_frame(tab, frame);
+                (CallMute::default(), Vec::new())
+            } else if let Some(mute) = calls.note_frame(tab, frame) {
+                (mute, vec![frame.to_owned()])
+            } else {
+                (calls.mute(tab), calls.frames(tab))
+            };
+            (mute, frames, reachable != calls.reachable(tab))
         };
-        if let Some(mute) = mute {
-            self.send_call_mute(tab, mute, &[frame.to_owned()]);
-        }
-        if first {
+        self.send_call_mute(tab, mute, &frames);
+        if changed {
             self.signal.emit(HostTopics::PAGE);
+        }
+    }
+
+    pub(crate) fn answer_unlisted_call_frame(&self, event: &EngineEvent) {
+        let EngineEvent::PageMessage { tab, message } = event else {
+            return;
+        };
+        if message.kind != "callTracks" || !holds_tracks(message) {
+            return;
+        }
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        for command in call_mute_commands(CallMute::default(), &[message.frame_id.clone()]) {
+            if let Err(problem) = engine.tab_command(*tab, command) {
+                log::debug!("a page outside the tab list didn't take its call answer: {problem}");
+            }
         }
     }
 
@@ -101,7 +133,7 @@ impl AppCoordinator {
 mod tests {
     use super::*;
     use crate::tab_lifecycle::tests::World;
-    use ardia_engine::{EngineEvent, EngineTabId, MediaAccess, PageMessage};
+    use ardia_engine::{EngineTabId, MediaAccess};
     use ardia_ui::media::call::CAPTURE_GAP_WINDOW_MS;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -260,6 +292,64 @@ mod tests {
             "every frame that held the last call's tracks lets go of its mute"
         );
         ardia_ui::sidebar::motion_clock::run_freely();
+    }
+
+    #[test]
+    fn a_full_tab_checks_its_frames_and_makes_room_for_one_that_captures() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = World::new(1);
+        let tab = &world.hidden[0];
+        let page = world.engine_tab(tab);
+        capture(&world, page, true, false);
+        for n in 0..16 {
+            page_says(
+                &world,
+                page,
+                "callTracks",
+                r#"{"held":true}"#,
+                &format!("f{n}"),
+            );
+        }
+        world
+            .app
+            .run_call_control(tab.clone(), CallControl::Microphone);
+        let before = sent(&world, page, "call").len();
+        page_says(&world, page, "callTracks", r#"{"held":true}"#, "late");
+        let asked = sent(&world, page, "call").split_off(before);
+        assert_eq!(
+            asked.len(),
+            16,
+            "every listed frame is asked whether it still captures"
+        );
+        assert!(
+            asked.iter().all(|(frame, _)| frame != "late"),
+            "and the new one stays silent"
+        );
+        page_says(&world, page, "callTracks", r#"{"held":false}"#, "f7");
+        page_says(&world, page, "callTracks", r#"{"held":true}"#, "late");
+        assert_eq!(
+            sent(&world, page, "call").last(),
+            Some(&(
+                "late".to_owned(),
+                serde_json::json!({ "microphone": true, "camera": false })
+            )),
+        );
+    }
+
+    #[test]
+    fn a_page_outside_the_tab_list_still_hears_an_answer() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = World::new(1);
+        let page = EngineTabId::from_raw(9_999).expect("a tab id");
+        page_says(&world, page, "callTracks", r#"{"held":true}"#, "top");
+        assert_eq!(
+            sent(&world, page, "call"),
+            vec![(
+                "top".to_owned(),
+                serde_json::json!({ "microphone": false, "camera": false })
+            )],
+            "its capture waits for one before it sends anything"
+        );
     }
 
     #[test]
