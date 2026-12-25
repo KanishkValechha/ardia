@@ -3389,12 +3389,13 @@ const callPage = ({ session = null, weakRef = WeakRef, tabMute = { microphone: f
     }
   }
   const answerWithMute = (kind, data) => {
-    if (kind === "callTracks" && tabMute) env.receive("call", JSON.stringify(tabMute));
+    if (kind === "callTracks" && tabMute) env.receive("call", JSON.stringify({ ...tabMute, ask: data.ask }));
   };
   const env = loadPageScript({ overrides: { MediaStream, MediaStreamTrack, WeakRef: weakRef, navigator: new CallNavigator() }, onMessage: answerWithMute });
   return { env, sending: (track) => sending.call(track), MediaStreamTrack, devices: env.sandbox.navigator.mediaDevices };
 };
 
+const answerCall = (env, mute, { ask } = env.messages.findLast((m) => m.kind === "callTracks").data) => env.receive("call", JSON.stringify({ ...mute, ask }));
 const callTrackReports = (env) => env.messages.filter((m) => m.kind === "callTracks").length;
 
 test("muting the microphone from the call card silences the page's mic track while the page still sees it on", async () => {
@@ -3478,7 +3479,7 @@ test("a frame that opens its first mic after the tab was muted gets the capture 
   assert.equal(callTrackReports(late.env), 1);
   const second = late.devices.getUserMedia({ audio: true, video: true });
   assert.equal(await settledWithin(second), false, "a second capture waits for the same answer");
-  late.env.receive("call", JSON.stringify(muted));
+  answerCall(late.env, muted);
   const [mic] = (await opening).getTracks();
   const [again, camera] = (await second).getTracks();
   assert.equal(late.sending(mic), false, "the mic was never heard");
@@ -3491,7 +3492,7 @@ test("a frame that opens its first mic after the tab was muted gets the capture 
   legacy.env.sandbox.navigator.webkitGetUserMedia({ audio: true }, (stream) => (given = stream));
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(given, null, "the prefixed callback waits too");
-  legacy.env.receive("call", JSON.stringify(muted));
+  answerCall(legacy.env, muted);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(legacy.sending(given.getTracks()[0]), false);
 });
@@ -3507,7 +3508,7 @@ test("a capture Ardia is slow to answer reaches the page silent, and the frame a
   assert.equal(callTrackReports(env), 2, "a lost answer is asked for again");
   const [again] = (await devices.getUserMedia({ audio: true })).getTracks();
   assert.equal(sending(again), false, "a later capture is just as quiet");
-  env.receive("call", JSON.stringify({ microphone: true }));
+  answerCall(env, { microphone: true });
   assert.ok(!sending(mic) && !sending(again));
   env.receive("call", JSON.stringify({ microphone: false }));
   assert.ok(sending(mic) && sending(again), "the answer lets both be heard");
@@ -3515,29 +3516,48 @@ test("a capture Ardia is slow to answer reaches the page silent, and the frame a
   assert.equal(callTrackReports(env), 2, "an answered frame stops asking");
 });
 
-test("a frame asks for the mute again each time it starts capturing from nothing, and stops asking once it holds nothing", async () => {
+test("a new capture waits for the answer to its own ask, never a late one to the last capture's", async () => {
   const { env, sending, devices } = callPage({ tabMute: null });
+  const lastAsk = () => env.messages.findLast((m) => m.kind === "callTracks").data;
+  const live = { microphone: false };
   const first = devices.getUserMedia({ audio: true });
   assert.equal(await settledWithin(first), false);
-  env.receive("call", JSON.stringify({ microphone: false }));
+  const firstAsk = lastAsk();
+  answerCall(env, live);
   const [mic] = (await first).getTracks();
   assert.equal(sending(mic), true);
   mic.stop();
-  env.receive("call", JSON.stringify({ microphone: false }));
+
   const second = devices.getUserMedia({ audio: true });
-  assert.equal(await settledWithin(second), false, "what the frame heard for its last capture doesn't count for this one");
-  assert.equal(callTrackReports(env), 2);
+  assert.equal(await settledWithin(second), false);
+  const secondAsk = lastAsk();
+  assert.notEqual(secondAsk.ask, firstAsk.ask);
+  answerCall(env, live, firstAsk);
+  env.receive("call", JSON.stringify(live));
+  assert.equal(await settledWithin(second), false, "a second reply to the first ask, or a mute sent to every frame, isn't its answer");
   env.runDueTimers(1000);
   const [again] = (await second).getTracks();
   assert.equal(sending(again), false);
-  assert.equal(callTrackReports(env), 3);
   again.stop();
+
+  const third = devices.getUserMedia({ audio: true });
+  assert.equal(await settledWithin(third), false, "a capture asks for itself even while an earlier ask is out");
+  answerCall(env, live, secondAsk);
+  assert.equal(await settledWithin(third), false);
+  answerCall(env, live);
+  assert.equal(sending((await third).getTracks()[0]), true);
+});
+
+test("a frame stops asking for the mute once it holds nothing", async () => {
+  const { env, devices } = callPage({ tabMute: null });
+  const opening = devices.getUserMedia({ audio: true });
+  await settledWithin(opening);
+  env.runDueTimers(1000);
+  assert.equal(callTrackReports(env), 2);
+  (await opening).getTracks()[0].stop();
   env.runDueTimers(1000);
   env.runDueTimers(1000);
-  assert.equal(callTrackReports(env), 3, "a frame that holds nothing has nothing to ask for");
-  devices.getUserMedia({ audio: true });
-  await settledWithin(Promise.resolve());
-  assert.equal(callTrackReports(env), 4);
+  assert.equal(callTrackReports(env), 2);
 });
 
 test("a page that answers differently each time its constraints are read still can't slip a mic past the mute", async () => {

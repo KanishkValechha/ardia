@@ -217,6 +217,7 @@
   let callKnown = false;
   const CALL_ANSWER_MS = 1000;
   let callAnswer = null;
+  let callAsks = Math.floor(Math.random() * 1e9);
   const installCallMute = () => {
     const trackProto = window.MediaStreamTrack && window.MediaStreamTrack.prototype;
     const streamProto = window.MediaStream && window.MediaStream.prototype;
@@ -244,7 +245,7 @@
     };
     const silence = (track) => apply(writeEnabled, track, [callKnown && callBook.enabled.get(track) && !callMute[callBook.kinds.get(track)]]);
     const askForCallMute = () => {
-      const answer = { settle: null, settled: null };
+      const answer = { ask: ++callAsks, settle: null, settled: null };
       answer.settled = new Promise((resolve) => (answer.settle = resolve));
       callAnswer = answer;
       const ask = guard(() => {
@@ -254,7 +255,7 @@
           return answer.settle();
         }
         scheduleLater(ask, CALL_ANSWER_MS);
-        send("callTracks", {});
+        send("callTracks", { ask: answer.ask });
       });
       scheduleLater(answer.settle, CALL_ANSWER_MS);
       ask();
@@ -263,7 +264,7 @@
       if (isCallTrack(track)) return;
       const kind = apply(kindOf, track, []);
       if (kind !== "audio" && kind !== "video") return;
-      const first = !callAnswer && !liveCallTracks().length;
+      const first = !liveCallTracks().length;
       if (first) callKnown = false;
       const book = openCallBook();
       book.kinds.set(track, kind);
@@ -342,10 +343,11 @@
         silence(self);
       }),
     });
-    handlers.call = ({ microphone, camera }) => {
+    handlers.call = ({ microphone, camera, ask }) => {
       callMute.audio = microphone === true;
       callMute.video = camera === true;
       const answer = callAnswer;
+      if (answer && answer.ask !== ask) return;
       callKnown = true;
       callAnswer = null;
       for (const track of liveCallTracks()) silence(track);

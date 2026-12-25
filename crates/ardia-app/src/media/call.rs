@@ -1,4 +1,4 @@
-use ardia_engine::{EngineEvent, TabAction, TabCommand};
+use ardia_engine::{EngineEvent, PageMessage, TabAction, TabCommand};
 use ardia_state::TabId;
 use ardia_ui::UiHost;
 use ardia_ui::host_data::HostTopics;
@@ -19,6 +19,24 @@ pub fn call_mute_commands(mute: CallMute, frames: &[String]) -> Vec<TabCommand> 
         .collect()
 }
 
+fn call_answer(mute: CallMute, asking: &PageMessage) -> TabCommand {
+    let ask = asking
+        .data()
+        .as_ref()
+        .and_then(|data| data.get("ask"))
+        .and_then(serde_json::Value::as_u64);
+    TabCommand::CallFrame {
+        frame: asking.frame_id.clone(),
+        kind: "call".into(),
+        json: serde_json::json!({
+            "microphone": mute.microphone,
+            "camera": mute.camera,
+            "ask": ask,
+        })
+        .to_string(),
+    }
+}
+
 impl AppCoordinator {
     pub(crate) fn run_call_control(&self, tab: TabId, control: CallControl) {
         if control == CallControl::HangUp {
@@ -36,24 +54,32 @@ impl AppCoordinator {
         let Some((mute, frames)) = toggled.flatten() else {
             return;
         };
-        self.send_call_mute(&tab, mute, &frames);
+        self.send_to_call(&tab, call_mute_commands(mute, &frames));
         self.signal.emit(HostTopics::PAGE);
         self.wake_lifecycle();
     }
 
-    pub(crate) fn note_call_frame(&self, tab: &TabId, frame: &str) {
-        let mut gone = self.bridge.lock().media.book.calls.frames(tab);
-        gone.retain(|other| other != frame && self.call_frame_gone(tab, other));
+    pub(crate) fn note_call_frame(&self, tab: &TabId, message: &PageMessage) {
+        let frame = message.frame_id.as_str();
+        let checked = self
+            .bridge
+            .lock()
+            .media
+            .book
+            .calls
+            .frames_to_check(tab, frame);
+        let mut alive = checked.clone();
+        alive.retain(|listed| !self.call_frame_gone(tab, listed));
         let (mute, first) = {
             let mut bridge = self.bridge.lock();
             let calls = &mut bridge.media.book.calls;
             let reachable = calls.reachable(tab);
-            calls.drop_frames(tab, &gone);
+            calls.note_checked(tab, &checked, alive);
             let mute = calls.note_frame(tab, frame);
             (mute, !reachable && calls.reachable(tab))
         };
         if let Some(mute) = mute {
-            self.send_call_mute(tab, mute, &[frame.to_owned()]);
+            self.send_to_call(tab, vec![call_answer(mute, message)]);
         }
         if first {
             self.signal.emit(HostTopics::PAGE);
@@ -80,10 +106,8 @@ impl AppCoordinator {
         let Some(engine) = self.engine() else {
             return;
         };
-        for command in call_mute_commands(CallMute::default(), &[message.frame_id.clone()]) {
-            if let Err(problem) = engine.tab_command(*tab, command) {
-                log::debug!("a page outside the tab list didn't take its call answer: {problem}");
-            }
+        if let Err(problem) = engine.tab_command(*tab, call_answer(CallMute::default(), message)) {
+            log::debug!("a page outside the tab list didn't take its call answer: {problem}");
         }
     }
 
@@ -110,16 +134,16 @@ impl AppCoordinator {
         };
         self.set_now_playing(tab, page);
         if let Some(frames) = reset {
-            self.send_call_mute(tab, CallMute::default(), &frames);
+            self.send_to_call(tab, call_mute_commands(CallMute::default(), &frames));
             self.signal.emit(HostTopics::PAGE);
         }
     }
 
-    fn send_call_mute(&self, tab: &TabId, mute: CallMute, frames: &[String]) {
+    fn send_to_call(&self, tab: &TabId, commands: Vec<TabCommand>) {
         let (Some(engine_tab), Some(engine)) = (self.engine_tab(tab), self.engine()) else {
             return;
         };
-        for command in call_mute_commands(mute, frames) {
+        for command in commands {
             if let Err(problem) = engine.tab_command(engine_tab, command) {
                 log::debug!("{tab} didn't take the call mute: {problem}");
             }
@@ -131,7 +155,7 @@ impl AppCoordinator {
 mod tests {
     use super::*;
     use crate::tab_lifecycle::tests::World;
-    use ardia_engine::{BrowserEngine, EngineTabId, MediaAccess, OpenTab, PageMessage};
+    use ardia_engine::{BrowserEngine, EngineTabId, MediaAccess, OpenTab};
     use ardia_ui::media::call::CAPTURE_GAP_WINDOW_MS;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -205,20 +229,20 @@ mod tests {
         let listening = world.app.signal.subscribe(HostTopics::PAGE, move |_| {
             counted.fetch_add(1, Ordering::Relaxed);
         });
-        page_says(&world, page, "callTracks", "{}", "top");
+        page_says(&world, page, "callTracks", r#"{"ask":1}"#, "top");
         assert_eq!(
             redraws.load(Ordering::Relaxed),
             1,
             "the card redraws once Ardia can mute the call"
         );
-        page_says(&world, page, "callTracks", "{}", "embed");
+        page_says(&world, page, "callTracks", r#"{"ask":1}"#, "embed");
         assert_eq!(
             redraws.load(Ordering::Relaxed),
             1,
             "a further frame changes nothing on the card"
         );
         drop(listening);
-        let live = serde_json::json!({ "microphone": false, "camera": false });
+        let live = serde_json::json!({ "microphone": false, "camera": false, "ask": 1 });
         assert_eq!(
             sent(&world, page, "call"),
             vec![("top".to_owned(), live.clone()), ("embed".to_owned(), live)],
@@ -232,15 +256,18 @@ mod tests {
             sent(&world, page, "call")[2..],
             [
                 ("top".to_owned(), muted.clone()),
-                ("embed".to_owned(), muted.clone())
+                ("embed".to_owned(), muted)
             ],
             "every frame holding call tracks goes quiet"
         );
         assert_eq!(mute(&world, tab).map(|mute| mute.microphone), Some(true));
-        page_says(&world, page, "callTracks", "{}", "late");
+        page_says(&world, page, "callTracks", r#"{"ask":3}"#, "late");
         assert_eq!(
             sent(&world, page, "call").last(),
-            Some(&("late".to_owned(), muted)),
+            Some(&(
+                "late".to_owned(),
+                serde_json::json!({ "microphone": true, "camera": false, "ask": 3 })
+            )),
             "a frame that joins later learns the mute"
         );
 
@@ -303,22 +330,28 @@ mod tests {
             page_says(&world, page, "callTracks", "{}", &format!("f{n}"));
         }
         world.engine.remove_frame("f3");
-        page_says(&world, page, "callTracks", "{}", "late");
+        for n in 20..26 {
+            page_says(&world, page, "callTracks", "{}", &format!("f{n}"));
+        }
         let before = sent(&world, page, "call").len();
         world
             .app
             .run_call_control(tab.clone(), CallControl::Microphone);
-        let muted: Vec<String> = sent(&world, page, "call")
+        let mut muted: Vec<String> = sent(&world, page, "call")
             .split_off(before)
             .into_iter()
             .map(|(frame, _)| frame)
             .collect();
-        let alive: Vec<String> = (0..20)
+        let mut alive: Vec<String> = (0..26)
             .filter(|n| *n != 3)
             .map(|n| format!("f{n}"))
-            .chain(["late".to_owned()])
             .collect();
-        assert_eq!(muted, alive, "every frame that is still there is muted");
+        muted.sort();
+        alive.sort();
+        assert_eq!(
+            muted, alive,
+            "every frame that is still there is muted once"
+        );
     }
 
     #[test]
@@ -349,7 +382,7 @@ mod tests {
             tab: page,
             message: PageMessage {
                 kind: "callTracks".into(),
-                json: "{}".into(),
+                json: r#"{"ask":5}"#.into(),
                 frame_id: "top".into(),
                 main_frame: true,
                 origin: None,
@@ -359,7 +392,7 @@ mod tests {
             sent(&world, page, "call"),
             vec![(
                 "top".to_owned(),
-                serde_json::json!({ "microphone": false, "camera": false })
+                serde_json::json!({ "microphone": false, "camera": false, "ask": 5 })
             )],
             "its capture waits for one before it sends anything"
         );

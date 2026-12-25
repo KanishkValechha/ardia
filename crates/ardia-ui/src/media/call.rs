@@ -6,6 +6,7 @@ use crate::host_data::MediaCapture;
 use crate::media::session::{MediaBook, NowPlaying, Playback, Session};
 
 const CALL_ACTIONS: [&str; 3] = ["togglemicrophone", "togglecamera", "hangup"];
+const FRAMES_CHECKED_PER_JOIN: usize = 4;
 pub const CAPTURE_GAP_WINDOW_MS: f64 = 3_000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,17 +178,22 @@ impl CallBook {
         Some(call.mute)
     }
 
-    pub fn drop_frames(&mut self, tab: &TabId, gone: &[String]) {
-        if let Some(call) = self.tabs.get_mut(tab) {
-            call.frames.retain(|known| !gone.contains(known));
-        }
-    }
-
-    pub fn frames(&self, tab: &TabId) -> Vec<String> {
+    pub fn frames_to_check(&self, tab: &TabId, joining: &str) -> Vec<String> {
         self.tabs
             .get(tab)
-            .map(|call| call.frames.clone())
+            .filter(|call| !call.frames.iter().any(|known| known == joining))
+            .map(|call| {
+                let due = call.frames.iter().take(FRAMES_CHECKED_PER_JOIN);
+                due.cloned().collect()
+            })
             .unwrap_or_default()
+    }
+
+    pub fn note_checked(&mut self, tab: &TabId, checked: &[String], alive: Vec<String>) {
+        if let Some(call) = self.tabs.get_mut(tab) {
+            call.frames.retain(|known| !checked.contains(known));
+            call.frames.extend(alive);
+        }
     }
 
     pub fn forget(&mut self, tab: &TabId) -> bool {
@@ -408,19 +414,33 @@ mod tests {
         let tab = TabId::new("t");
         let mut book = CallBook::default();
         assert_eq!(book.note_frame(&tab, ""), None);
+        assert!(book.frames_to_check(&tab, "f0").is_empty());
         for n in 0..40 {
             assert!(book.note_frame(&tab, &format!("f{n}")).is_some());
             assert!(book.note_frame(&tab, &format!("f{n}")).is_some());
         }
-        let (_, frames) = book.toggle(&tab, CallControl::Microphone).unwrap();
-        assert_eq!(
-            frames.len(),
-            40,
-            "any of them may be the one sending the mic"
+        assert!(
+            book.frames_to_check(&tab, "f7").is_empty(),
+            "a frame that asks again costs no checks"
         );
-        book.drop_frames(&tab, &["f3".to_owned()]);
-        assert_eq!(book.frames(&tab).len(), 39);
-        assert!(!book.frames(&tab).contains(&"f3".to_owned()));
+        let mut seen = 0;
+        while seen < 40 {
+            let checked = book.frames_to_check(&tab, "late");
+            assert_eq!(checked.len(), FRAMES_CHECKED_PER_JOIN);
+            seen += checked.len();
+            let mut alive = checked.clone();
+            alive.retain(|frame| frame != "f13");
+            book.note_checked(&tab, &checked, alive);
+        }
+        let (_, frames) = book.toggle(&tab, CallControl::Microphone).unwrap();
+        let expected: Vec<String> = (0..40)
+            .filter(|n| *n != 13)
+            .map(|n| format!("f{n}"))
+            .collect();
+        assert_eq!(
+            frames, expected,
+            "checks take turns, and only the frame that is gone leaves"
+        );
     }
 
     #[test]
@@ -439,7 +459,7 @@ mod tests {
         );
         book.note_capture(&tab, mic(), 10_001.0);
         assert!(book.holds_mute(&tab));
-        book.drop_frames(&tab, &["f1".to_owned()]);
+        book.note_checked(&tab, &["f1".to_owned()], Vec::new());
         assert!(!book.holds_mute(&tab), "no frame is left to unmute");
     }
 }

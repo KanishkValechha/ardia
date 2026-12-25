@@ -281,7 +281,7 @@ impl AppCoordinator {
                     ardia_telemetry::counts::add("autoplay_plays_blocked", count);
                 }
             }
-            "callTracks" => self.note_call_frame(tab, &message.frame_id),
+            "callTracks" => self.note_call_frame(tab, message),
             "hello" => {
                 let discarded = self
                     .store
