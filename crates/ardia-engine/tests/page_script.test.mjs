@@ -3389,13 +3389,13 @@ const callPage = ({ session = null, weakRef = WeakRef, tabMute = { microphone: f
     }
   }
   const answerWithMute = (kind, data) => {
-    if (kind === "callTracks" && data.held && tabMute) env.receive("call", JSON.stringify(tabMute));
+    if (kind === "callTracks" && tabMute) env.receive("call", JSON.stringify(tabMute));
   };
   const env = loadPageScript({ overrides: { MediaStream, MediaStreamTrack, WeakRef: weakRef, navigator: new CallNavigator() }, onMessage: answerWithMute });
   return { env, sending: (track) => sending.call(track), MediaStreamTrack, devices: env.sandbox.navigator.mediaDevices };
 };
 
-const callTrackReports = (env) => env.messages.filter((m) => m.kind === "callTracks" && m.data.held).length;
+const callTrackReports = (env) => env.messages.filter((m) => m.kind === "callTracks").length;
 
 test("muting the microphone from the call card silences the page's mic track while the page still sees it on", async () => {
   const { env, sending, devices } = callPage();
@@ -3515,21 +3515,29 @@ test("a capture Ardia is slow to answer reaches the page silent, and the frame a
   assert.equal(callTrackReports(env), 2, "an answered frame stops asking");
 });
 
-test("a frame lets go of its place once it captures nothing or its page goes", async () => {
-  const released = (env) => env.messages.filter((m) => m.kind === "callTracks" && m.data.held === false).length;
-  const { env, devices } = callPage();
-  const [mic] = (await devices.getUserMedia({ audio: true })).getTracks();
+test("a frame asks for the mute again each time it starts capturing from nothing, and stops asking once it holds nothing", async () => {
+  const { env, sending, devices } = callPage({ tabMute: null });
+  const first = devices.getUserMedia({ audio: true });
+  assert.equal(await settledWithin(first), false);
   env.receive("call", JSON.stringify({ microphone: false }));
-  assert.equal(released(env), 0, "a capturing frame keeps its place");
+  const [mic] = (await first).getTracks();
+  assert.equal(sending(mic), true);
   mic.stop();
   env.receive("call", JSON.stringify({ microphone: false }));
-  env.receive("call", JSON.stringify({ microphone: false }));
-  assert.equal(released(env), 1, "an idle frame leaves once");
-  await devices.getUserMedia({ audio: true });
-  env.sandbox.dispatchEvent(new env.sandbox.Event("pagehide", { isTrusted: false }));
-  assert.equal(released(env), 1, "a page can't fake it");
-  env.sandbox.dispatchEvent(new env.sandbox.Event("pagehide"));
-  assert.equal(released(env), 2);
+  const second = devices.getUserMedia({ audio: true });
+  assert.equal(await settledWithin(second), false, "what the frame heard for its last capture doesn't count for this one");
+  assert.equal(callTrackReports(env), 2);
+  env.runDueTimers(1000);
+  const [again] = (await second).getTracks();
+  assert.equal(sending(again), false);
+  assert.equal(callTrackReports(env), 3);
+  again.stop();
+  env.runDueTimers(1000);
+  env.runDueTimers(1000);
+  assert.equal(callTrackReports(env), 3, "a frame that holds nothing has nothing to ask for");
+  devices.getUserMedia({ audio: true });
+  await settledWithin(Promise.resolve());
+  assert.equal(callTrackReports(env), 4);
 });
 
 test("a page that answers differently each time its constraints are read still can't slip a mic past the mute", async () => {
@@ -3546,12 +3554,33 @@ test("a page that answers differently each time its constraints are read still c
     { audio: { get mandatory() { return mandatory(); } } },
     { audio: { chromeMediaSource: "desktop" } },
     { audio: { mandatory: { chromeMediaSource: "made-up" } } },
+    { audio: { mandatory: { chromeMediaSource: { toString: flips("desktop", "device") } } } },
   ];
   for (const [n, asked] of asks.entries()) {
     const stream = await devices.getUserMedia(asked);
     for (const track of stream.getTracks())
       if (captureSourceOf(track) !== "desktop") assert.equal(sending(track), false, `ask ${n}: ${track.kind} from a device`);
   }
+});
+
+test("a constraint that throws rejects the request with the page's own error and opens nothing", async () => {
+  const { env, devices } = callPage();
+  const problem = new Error("no");
+  const throwsOnce = () => {
+    let thrown = false;
+    return () => {
+      if (thrown) return true;
+      thrown = true;
+      throw problem;
+    };
+  };
+  const audio = throwsOnce();
+  await assert.rejects(devices.getUserMedia({ get audio() { return audio(); } }), (error) => error === problem);
+  const mandatory = throwsOnce();
+  await assert.rejects(devices.getUserMedia({ audio: { get mandatory() { return mandatory(); } } }), (error) => error === problem);
+  const legacy = throwsOnce();
+  assert.throws(() => env.sandbox.navigator.webkitGetUserMedia({ get audio() { return legacy(); } }, () => {}), (error) => error === problem);
+  assert.equal(callTrackReports(env), 0);
 });
 
 test("a stopped track is let go and a hostile call command mutes nothing", async () => {

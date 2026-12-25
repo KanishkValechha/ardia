@@ -243,22 +243,18 @@
       return live;
     };
     const silence = (track) => apply(writeEnabled, track, [callKnown && callBook.enabled.get(track) && !callMute[callBook.kinds.get(track)]]);
-    const releaseCallFrame = () => {
-      const answer = callAnswer;
-      callKnown = false;
-      callAnswer = null;
-      send("callTracks", { held: false });
-      if (answer) answer.settle();
-    };
     const askForCallMute = () => {
-      const answer = { settle: null, settled: null, unheard: [] };
+      const answer = { settle: null, settled: null };
       answer.settled = new Promise((resolve) => (answer.settle = resolve));
       callAnswer = answer;
       const ask = guard(() => {
         if (callAnswer !== answer) return;
-        if (!liveCallTracks().length) return releaseCallFrame();
+        if (!liveCallTracks().length) {
+          callAnswer = null;
+          return answer.settle();
+        }
         scheduleLater(ask, CALL_ANSWER_MS);
-        send("callTracks", { held: true });
+        send("callTracks", {});
       });
       scheduleLater(answer.settle, CALL_ANSWER_MS);
       ask();
@@ -267,33 +263,30 @@
       if (isCallTrack(track)) return;
       const kind = apply(kindOf, track, []);
       if (kind !== "audio" && kind !== "video") return;
-      liveCallTracks();
+      const first = !callAnswer && !liveCallTracks().length;
+      if (first) callKnown = false;
       const book = openCallBook();
       book.kinds.set(track, kind);
       book.enabled.set(track, wanted === undefined ? apply(readEnabled, track, []) : wanted);
       callTracks.add(new Weak(track));
       silence(track);
-      if (!callKnown && !callAnswer) askForCallMute();
-      if (callAnswer) callAnswer.unheard.push(track);
+      if (first) askForCallMute();
     };
     const SCREEN_SOURCES = setPrototypeOf({ desktop: true, screen: true, system: true, tab: true }, null);
     const isObject = (value) => (typeof value === "object" && value !== null) || typeof value === "function";
+    const own = (value) => ({ value, enumerable: true, configurable: true, writable: true });
     const readOnce = (asked) => {
       const read = isObject(asked) ? asked.mandatory : null;
       if (!isObject(read)) return { asked, fromDevice: !!asked };
       const mandatory = { ...read };
-      return { asked: { ...asked, mandatory }, fromDevice: SCREEN_SOURCES[mandatory.chromeMediaSource] !== true };
+      const source = mandatory.chromeMediaSource;
+      return { asked: createFrom(asked, { mandatory: own(mandatory) }), fromDevice: typeof source !== "string" || SCREEN_SOURCES[source] !== true };
     };
     const readRequest = (constraints) => {
       if (!isObject(constraints)) return { constraints, kinds: { audio: true, video: true } };
-      try {
-        const audio = readOnce(constraints.audio);
-        const video = readOnce(constraints.video);
-        const own = (value) => ({ value, enumerable: true, configurable: true, writable: true });
-        return { constraints: createFrom(constraints, { audio: own(audio.asked), video: own(video.asked) }), kinds: { audio: audio.fromDevice, video: video.fromDevice } };
-      } catch (e) {
-        return { constraints, kinds: { audio: true, video: true } };
-      }
+      const audio = readOnce(constraints.audio);
+      const video = readOnce(constraints.video);
+      return { constraints: createFrom(constraints, { audio: own(audio.asked), video: own(video.asked) }), kinds: { audio: audio.fromDevice, video: video.fromDevice } };
     };
     const adoptStream = (stream, kinds) => {
       guard(() => {
@@ -302,7 +295,13 @@
     };
     const onceAnswered = (give) => (callAnswer ? apply(promiseThen, callAnswer.settled, [give]) : give());
     devicesProto.getUserMedia = asNative(devicesProto.getUserMedia, (target, self, args) => {
-      const { constraints, kinds } = readRequest(args[0]);
+      let request;
+      try {
+        request = readRequest(args[0]);
+      } catch (error) {
+        return Promise.reject(error);
+      }
+      const { constraints, kinds } = request;
       const held = (stream) => {
         adoptStream(stream, kinds);
         return onceAnswered(() => stream);
@@ -346,16 +345,12 @@
     handlers.call = ({ microphone, camera }) => {
       callMute.audio = microphone === true;
       callMute.video = camera === true;
-      if (!callKnown && !callAnswer) return;
-      const live = liveCallTracks();
-      if (!live.length) return releaseCallFrame();
       const answer = callAnswer;
       callKnown = true;
       callAnswer = null;
-      for (const track of live) silence(track);
+      for (const track of liveCallTracks()) silence(track);
       if (answer) answer.settle();
     };
-    addEventListener("pagehide", guard((e) => e.isTrusted && (callKnown || callAnswer) && releaseCallFrame()));
   };
   installCallMute();
 

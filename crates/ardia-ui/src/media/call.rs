@@ -6,7 +6,6 @@ use crate::host_data::MediaCapture;
 use crate::media::session::{MediaBook, NowPlaying, Playback, Session};
 
 const CALL_ACTIONS: [&str; 3] = ["togglemicrophone", "togglecamera", "hangup"];
-const MAX_CALL_FRAMES: usize = 16;
 pub const CAPTURE_GAP_WINDOW_MS: f64 = 3_000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,17 +172,14 @@ impl CallBook {
         }
         let call = self.tabs.entry(tab.clone()).or_default();
         if !call.frames.iter().any(|known| known == frame) {
-            if call.frames.len() >= MAX_CALL_FRAMES {
-                return None;
-            }
             call.frames.push(frame.to_owned());
         }
         Some(call.mute)
     }
 
-    pub fn release_frame(&mut self, tab: &TabId, frame: &str) {
+    pub fn drop_frames(&mut self, tab: &TabId, gone: &[String]) {
         if let Some(call) = self.tabs.get_mut(tab) {
-            call.frames.retain(|known| known != frame);
+            call.frames.retain(|known| !gone.contains(known));
         }
     }
 
@@ -408,28 +404,22 @@ mod tests {
     }
 
     #[test]
-    fn a_full_tab_turns_a_new_call_frame_away_and_never_drops_one_that_captures() {
+    fn a_tab_lists_every_call_frame_once_until_it_is_gone() {
         let tab = TabId::new("t");
         let mut book = CallBook::default();
         assert_eq!(book.note_frame(&tab, ""), None);
         for n in 0..40 {
-            book.note_frame(&tab, &format!("f{n}"));
-            book.note_frame(&tab, &format!("f{n}"));
+            assert!(book.note_frame(&tab, &format!("f{n}")).is_some());
+            assert!(book.note_frame(&tab, &format!("f{n}")).is_some());
         }
         let (_, frames) = book.toggle(&tab, CallControl::Microphone).unwrap();
-        assert_eq!(frames.len(), MAX_CALL_FRAMES);
         assert_eq!(
-            frames.first().map(String::as_str),
-            Some("f0"),
-            "the first frame may still be the one sending the mic"
+            frames.len(),
+            40,
+            "any of them may be the one sending the mic"
         );
-        assert_eq!(
-            book.note_frame(&tab, "late"),
-            None,
-            "a frame turned away hears no answer, so it stays silent and asks again"
-        );
-        book.release_frame(&tab, "f3");
-        assert!(book.note_frame(&tab, "late").is_some_and(CallMute::any));
+        book.drop_frames(&tab, &["f3".to_owned()]);
+        assert_eq!(book.frames(&tab).len(), 39);
         assert!(!book.frames(&tab).contains(&"f3".to_owned()));
     }
 
@@ -449,7 +439,7 @@ mod tests {
         );
         book.note_capture(&tab, mic(), 10_001.0);
         assert!(book.holds_mute(&tab));
-        book.release_frame(&tab, "f1");
+        book.drop_frames(&tab, &["f1".to_owned()]);
         assert!(!book.holds_mute(&tab), "no frame is left to unmute");
     }
 }
