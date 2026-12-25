@@ -14,7 +14,7 @@ use crate::host_data::MediaCapture;
 use crate::media::call::{CallControl, CallMute};
 use crate::media::mini_player::{mute_title, muted, pip_control, toggle_mute};
 use crate::media::session::NowPlaying;
-use crate::media::sidebar_player::{CALL_HOLDS, PIP_HOLD, keyboard_button};
+use crate::media::sidebar_player::{CALL_HOLDS, CLOSE_HOLD, PIP_HOLD, PLAY_HOLDS, keyboard_button};
 use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::IconButton;
 use crate::primitives::controls::tooltip;
@@ -78,7 +78,7 @@ pub fn device_buttons(capture: MediaCapture, mute: Option<CallMute>) -> Vec<Call
 }
 
 pub fn leave_button(now: &NowPlaying) -> Option<CallButton> {
-    now.can_hang_up().then_some(CallButton {
+    now.hang_up.map(|_| CallButton {
         control: CallControl::HangUp,
         slot: "call-hang-up",
         icon: "phone.down.fill",
@@ -147,13 +147,37 @@ pub fn call_mute(c: &Chrome, tab: &TabId) -> Option<CallMute> {
     c.host.media_session(tab).and_then(|session| session.call)
 }
 
-fn hold_slot(motion_key: Option<&str>, control: CallControl) -> Option<(String, usize)> {
-    let slot = match control {
-        CallControl::HangUp => 0,
-        CallControl::Camera => 1,
-        CallControl::Microphone => 2,
+pub fn call_hold(control: CallControl) -> usize {
+    match control {
+        CallControl::HangUp => CALL_HOLDS[0],
+        CallControl::Camera => CALL_HOLDS[1],
+        CallControl::Microphone => CALL_HOLDS[2],
+    }
+}
+
+pub fn shown_controls(c: &Chrome, tab: &TabId, now: &NowPlaying) -> Vec<CallControl> {
+    device_buttons(c.host.media_access(tab), call_mute(c, tab))
+        .into_iter()
+        .chain(leave_button(now))
+        .map(|button| button.control)
+        .collect()
+}
+
+pub fn gone_holds(call: Option<&[CallControl]>, pip: bool, close: bool) -> Vec<usize> {
+    let mut gone: Vec<usize> = match call {
+        Some(shown) => {
+            let kept: Vec<usize> = shown.iter().copied().map(call_hold).collect();
+            CALL_HOLDS
+                .into_iter()
+                .filter(|index| !kept.contains(index))
+                .chain(PLAY_HOLDS)
+                .collect()
+        }
+        None => CALL_HOLDS.to_vec(),
     };
-    motion_key.map(|key| (key.to_owned(), CALL_HOLDS[slot]))
+    gone.extend((!pip).then_some(PIP_HOLD));
+    gone.extend((!close).then_some(CLOSE_HOLD));
+    gone
 }
 
 fn press(
@@ -311,7 +335,7 @@ fn call_button(
         id,
         call_face(button),
         enabled,
-        hold_slot(motion_key, button.control),
+        motion_key.map(|key| (key.to_owned(), call_hold(button.control))),
         press(c.host, &tab.id, button.control),
     )
 }
@@ -467,6 +491,7 @@ mod tests {
         NowPlaying::sanitized(&json!({
             "playbackState": "playing",
             "actions": actions,
+            "canHangUp": actions.contains(&"hangup"),
             "controllable": true,
         }))
         .unwrap()
@@ -530,6 +555,25 @@ mod tests {
         assert_eq!(
             leave_button(&live(&["hangup"])).map(|button| button.tip),
             Some("Leave Call")
+        );
+    }
+
+    #[test]
+    fn a_backend_that_cannot_run_the_hang_up_action_offers_no_leave_call() {
+        let listed_only = NowPlaying::sanitized(&json!({
+            "playbackState": "playing",
+            "actions": ["hangup"],
+            "controllable": true,
+        }))
+        .unwrap();
+        assert!(
+            listed_only.is_call(MediaCapture::default()),
+            "it is still a call"
+        );
+        assert_eq!(
+            leave_button(&listed_only),
+            None,
+            "Linux, Windows and WebKit list the action but drop the command"
         );
     }
 

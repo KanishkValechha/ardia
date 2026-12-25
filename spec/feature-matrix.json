@@ -59,7 +59,7 @@
       "android": "shared"
     },
     "call-mute": {
-      "title": "Mute a call's microphone and camera from the media card",
+      "title": "Mute a call's microphone and camera, and leave the call, from the media card",
       "core": "ardia-ui",
       "macos": "implemented",
       "windows": "tracked:#13138",

@@ -37,6 +37,7 @@ pub struct NowPlaying {
     pub controllable: bool,
     pub looping: bool,
     pub volume: Option<f64>,
+    pub hang_up: Option<MediaCommand>,
 }
 
 fn clipped(value: Option<&Value>, max: usize) -> Option<String> {
@@ -49,6 +50,10 @@ fn clipped(value: Option<&Value>, max: usize) -> Option<String> {
 
 fn finite(value: Option<&Value>) -> Option<f64> {
     value?.as_f64().filter(|n| n.is_finite())
+}
+
+fn flag(value: Option<&Value>) -> bool {
+    value.and_then(Value::as_bool).unwrap_or(false)
 }
 
 pub fn volume_level(value: f64) -> Option<f64> {
@@ -85,17 +90,12 @@ impl NowPlaying {
             duration: finite(fields.get("duration")).filter(|d| *d >= 0.0),
             rate: finite(fields.get("playbackRate")).unwrap_or(1.0),
             timestamp: finite(fields.get("timestamp")).unwrap_or(0.0),
-            has_video: fields
-                .get("hasVideo")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            has_video: flag(fields.get("hasVideo")),
             actions,
-            controllable: fields
-                .get("controllable")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            looping: fields.get("loop").and_then(Value::as_bool).unwrap_or(false),
+            controllable: flag(fields.get("controllable")),
+            looping: flag(fields.get("loop")),
             volume: finite(fields.get("volume")).and_then(volume_level),
+            hang_up: flag(fields.get("canHangUp")).then_some(MediaCommand::HangUp),
         })
     }
 
@@ -493,7 +493,7 @@ impl MediaBook {
     pub fn has_player(&self, tab: &TabId) -> bool {
         self.sessions.get(tab).is_some_and(|s| {
             s.now.controllable
-                && !self.dismissed.contains(tab)
+                && (!self.dismissed.contains(tab) || self.calls.mute(tab).any())
                 && s.played_at > 0.0
                 && s.now.playback != Playback::None
         })

@@ -6,7 +6,6 @@ use crate::host_data::MediaCapture;
 use crate::media::session::{MediaBook, NowPlaying, Playback, Session};
 
 const CALL_ACTIONS: [&str; 3] = ["togglemicrophone", "togglecamera", "hangup"];
-const HANG_UP_ACTION: &str = "hangup";
 const MAX_CALL_FRAMES: usize = 16;
 pub const CAPTURE_GAP_WINDOW_MS: f64 = 3_000.0;
 
@@ -59,10 +58,6 @@ impl NowPlaying {
             .iter()
             .any(|action| CALL_ACTIONS.contains(&action.as_str()))
             || (self.is_live() && capture.calling())
-    }
-
-    pub fn can_hang_up(&self) -> bool {
-        self.actions.iter().any(|action| action == HANG_UP_ACTION)
     }
 }
 
@@ -252,11 +247,12 @@ mod tests {
             "title": "Standup",
             "playbackState": "none",
             "actions": ["hangup"],
+            "canHangUp": true,
             "controllable": false,
         }));
         let call = with_call(page, Some(5_000.0)).expect("a call session");
         assert_eq!(call.title, "Standup");
-        assert!(call.can_hang_up() && call.controllable && call.is_playing());
+        assert!(call.hang_up.is_some() && call.controllable && call.is_playing());
     }
 
     #[test]
@@ -309,7 +305,7 @@ mod tests {
             !song().is_call(mic()),
             "a song with a duration keeps its controls"
         );
-        assert!(!song().can_hang_up());
+        assert!(song().hang_up.is_none());
     }
 
     #[test]

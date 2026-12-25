@@ -487,6 +487,7 @@
         playbackRate: onTimeline ? onTimeline.playbackRate : (el?.playbackRate ?? 1),
         hasVideo: !!el && el.tagName === "VIDEO" && el.videoWidth > 0,
         actions: [...actions.keys()],
+        canHangUp: actions.has("hangup"),
         controllable: !!el && heard.has(el) && (sessionState !== "none" || !oneShot(el)),
         loop: !positionState && !!el && el.loop,
         volume: volumeOf(el),

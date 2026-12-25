@@ -13,8 +13,9 @@ use gpui::{
 
 use crate::HostCommand;
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
+use crate::media::call::{CallControl, CallMute};
 use crate::media::call_card::{call_controls_row, call_marks, call_tick_ms, call_title};
-use crate::media::call_controls::resting_call_button;
+use crate::media::call_controls::{call_mute, gone_holds, resting_call_button, shown_controls};
 use crate::media::marquee::marquee;
 use crate::media::mini_player::{
     animating, artwork, end_seek, mute_title, muted, next_elapsed_tick_ms, next_remaining_tick_ms,
@@ -86,9 +87,9 @@ const BACK_HOLD: usize = MAX_STACK;
 const PLAY_HOLD: usize = BACK_HOLD + 1;
 const AHEAD_HOLD: usize = PLAY_HOLD + 1;
 pub(super) const PIP_HOLD: usize = AHEAD_HOLD + 1;
-const CLOSE_HOLD: usize = PIP_HOLD + 1;
+pub(super) const CLOSE_HOLD: usize = PIP_HOLD + 1;
 const PILL_HOLD: usize = CLOSE_HOLD + 1;
-const PLAY_HOLDS: [usize; 3] = [BACK_HOLD, PLAY_HOLD, AHEAD_HOLD];
+pub(super) const PLAY_HOLDS: [usize; 3] = [BACK_HOLD, PLAY_HOLD, AHEAD_HOLD];
 pub(super) const CALL_HOLDS: [usize; 3] = [PILL_HOLD + 1, PILL_HOLD + 2, PILL_HOLD + 3];
 const OPENER_HOLD: usize = u16::BITS as usize - 1;
 const VOLUME_HOLD: usize = OPENER_HOLD - 1;
@@ -298,13 +299,9 @@ impl Motion {
         }
     }
 
-    pub fn keep_controls(&mut self, transport: bool, pip: bool) {
-        let gone = if transport { CALL_HOLDS } else { PLAY_HOLDS };
-        for index in gone {
+    pub fn keep_controls(&mut self, call: Option<&[CallControl]>, pip: bool, close: bool) {
+        for index in gone_holds(call, pip, close) {
             self.hold_row(index, false);
-        }
-        if !pip {
-            self.hold_row(PIP_HOLD, false);
         }
     }
 
@@ -1464,13 +1461,12 @@ fn card(
     let siblings = Siblings::of(others.len(), card_width(c));
     let opens_by_keyboard = visible && siblings.slots() == 0 && siblings.stacked > 0;
     let call = session.now.is_call(c.host.media_access(&tab_id));
+    let call_controls = call.then(|| shown_controls(c, &tab_id, &session.now));
+    let closable = !call_mute(c, &tab_id).is_some_and(CallMute::any);
     let video = session.now.has_video || c.host.media_pip_open(&tab_id);
     with_motion(&motion_key, |m| {
         m.keep_rows(siblings.stacked, opens_by_keyboard);
-        m.keep_controls(!call, video);
-        if call {
-            m.hold_row(CLOSE_HOLD, false);
-        }
+        m.keep_controls(call_controls.as_deref(), video, closable);
     });
     let show_time_left = shows_time_left(c, &tab_id, &session);
     let step = stepped(key, &motion_key, now, !show_time_left);
@@ -1516,7 +1512,6 @@ fn card(
     } else {
         div().w(px(BUTTON)).into_any_element()
     };
-    let close_reserve = BUTTON + close_corner_inset() - TRAILING_INSET;
     let primary = div()
         .debug_selector(|| "sidebar-player".into())
         .absolute()
@@ -1568,13 +1563,13 @@ fn card(
                             div()
                                 .debug_selector(|| "sidebar-player-close-slot".into())
                                 .relative()
-                                .min_w(px(close_reserve * if call { r.trailing } else { 1.0 }))
+                                .min_w(px(BUTTON + close_corner_inset() - TRAILING_INSET))
                                 .h(px(BUTTON))
                                 .flex()
                                 .items_center()
                                 .justify_end()
-                                .when(!call, |this| this.child(div().invisible().child(room)))
-                                .when(!call, |this| {
+                                .child(div().invisible().child(room))
+                                .when(closable, |this| {
                                     this.child(
                                         div()
                                             .debug_selector(|| "sidebar-player-close".into())
@@ -1782,6 +1777,7 @@ fn card(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::call_controls::call_hold;
     use std::time::Duration;
 
     #[test]
@@ -1999,26 +1995,40 @@ mod tests {
         let mut m = Motion::default();
         m.hold_row(CLOSE_HOLD, true);
         m.keep_rows(0, false);
-        m.keep_controls(false, false);
-        assert!(m.row_focused(), "close is always shown and keeps its hold");
-        m.hold_row(CLOSE_HOLD, false);
+        m.keep_controls(Some(&[]), false, true);
+        assert!(m.row_focused(), "a shown close button keeps its hold");
+        m.keep_controls(Some(&[]), false, false);
+        assert!(!m.row_focused(), "a hidden close button drops its hold");
         m.hold_row(PLAY_HOLD, true);
-        m.keep_controls(true, false);
+        m.keep_controls(None, false, true);
         assert!(m.row_focused(), "a shown play button keeps its hold");
-        m.keep_controls(false, true);
+        m.keep_controls(Some(&[]), true, true);
         assert!(
             !m.row_focused(),
             "a call hides the transport and drops its hold"
         );
-        for index in CALL_HOLDS {
+        let all = [
+            CallControl::HangUp,
+            CallControl::Camera,
+            CallControl::Microphone,
+        ];
+        for control in all {
+            let index = call_hold(control);
             m.hold_row(index, true);
-            m.keep_controls(false, false);
+            m.keep_controls(Some(&all), false, true);
             assert!(m.row_focused(), "a focused call button keeps the card open");
-            m.keep_controls(true, false);
+            m.keep_controls(None, false, true);
             assert!(!m.row_focused(), "the call card's buttons go with the call");
+            m.hold_row(index, true);
+            let others: Vec<CallControl> = all.into_iter().filter(|c| *c != control).collect();
+            m.keep_controls(Some(&others), false, true);
+            assert!(
+                !m.row_focused(),
+                "{control:?} drops its hold when only it goes away"
+            );
         }
         m.hold_row(PIP_HOLD, true);
-        m.keep_controls(true, false);
+        m.keep_controls(None, false, true);
         assert!(
             !m.row_focused(),
             "Picture in Picture no longer shown drops its hold"

@@ -277,6 +277,7 @@ pub(super) fn shoot_the_hover_player_of_a_pinned_call() {
                     "title": "Weekly Standup",
                     "playbackState": "none",
                     "actions": ["hangup"],
+                    "canHangUp": true,
                     "controllable": false,
                 }));
                 host.set_now_playing(&tab, report, ardia_ui::media::mini_player::now_ms());

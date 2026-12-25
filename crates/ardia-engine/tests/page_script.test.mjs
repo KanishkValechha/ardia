@@ -3581,6 +3581,7 @@ test("a call page with only Media Session call handlers, no media and no metadat
   const report = nowPlayingReports(env).at(-1);
   assert.ok(report, "the call's actions reach the host");
   assert.deepEqual(report.actions, ["hangup"]);
+  assert.equal(report.canHangUp, true, "this script runs the page's handler, so the host may offer Leave Call");
   assert.equal(report.title, "", "a call with no title still reports, so Leave Call shows");
   assert.equal(report.playbackState, "none");
   assert.equal(report.controllable, false);

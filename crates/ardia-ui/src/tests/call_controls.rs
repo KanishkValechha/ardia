@@ -5,7 +5,7 @@ use ardia_state::{Action, TabId};
 use gpui::TestAppContext;
 
 use super::a11y_labels::spoken;
-use super::media_sessions::set_sidebar_width;
+use super::media_sessions::{set_sidebar_width, tab_to, wait_past_collapse};
 use super::support::{Browser, leak};
 use crate::UiHost;
 use crate::host_data::MediaCapture;
@@ -196,6 +196,7 @@ fn leave_call_shows_only_when_the_page_offers_it(cx: &mut TestAppContext) {
         "title": "Standup",
         "playbackState": "none",
         "actions": ["hangup"],
+        "canHangUp": true,
         "controllable": false,
     }));
     browser.host.set_now_playing(&tab, meet, now_ms());
@@ -216,10 +217,10 @@ fn leave_call_shows_only_when_the_page_offers_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_open_call_card_is_compact_and_cannot_be_closed(cx: &mut TestAppContext) {
+fn an_open_call_card_is_compact_and_can_be_closed_unless_it_holds_a_mute(cx: &mut TestAppContext) {
     crate::sidebar::motion_clock::step_by_hand();
     let browser = Browser::open(cx);
-    call_in_background(cx, &browser, capture(true, true), None);
+    let tab = call_in_background(cx, &browser, capture(true, true), None);
     open_card(&browser, cx);
     let card = browser.bounds(cx, "sidebar-player").expect("the card");
     let open = sidebar_player::ROW_HEIGHT + sidebar_player::CALL_GROWTH;
@@ -227,10 +228,6 @@ fn an_open_call_card_is_compact_and_cannot_be_closed(cx: &mut TestAppContext) {
         (f32::from(card.size.height) - open).abs() < 0.5,
         "a call card opens to 76pt, not the song card's 94pt: {:?}",
         card.size.height
-    );
-    assert!(
-        browser.bounds(cx, "sidebar-player-close").is_none(),
-        "a call card stays until the call ends"
     );
     assert!(says(&browser, cx, "Using Your Microphone and Camera"));
     let key = card_key(&browser);
@@ -248,6 +245,84 @@ fn an_open_call_card_is_compact_and_cannot_be_closed(cx: &mut TestAppContext) {
         browser.bounds(cx, "sidebar-call-subtitle").is_some(),
         "the subtitle carries the site and the call time"
     );
+
+    browser.click(cx, leak(format!("{key}:call-microphone")));
+    browser.redraw(cx);
+    assert!(call_mute(&browser, &tab).microphone);
+    assert!(
+        !shown(&browser, cx, &key, "close"),
+        "closing a muted call's card would leave no way to unmute it"
+    );
+    browser.host.send(crate::HostCommand::DismissPlayer(tab));
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "sidebar-player").is_some(),
+        "a card holding a mute stays however it is dismissed"
+    );
+    browser.click(cx, leak(format!("{key}:call-microphone")));
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "sidebar-player").is_none(),
+        "the dismissed card goes once nothing is muted"
+    );
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn closing_a_call_card_hides_it_and_leaves_the_call_running(cx: &mut TestAppContext) {
+    crate::sidebar::motion_clock::step_by_hand();
+    let browser = Browser::open(cx);
+    let tab = call_in_background(cx, &browser, capture(true, true), None);
+    open_card(&browser, cx);
+    assert!(says(&browser, cx, "Close Player"));
+    browser.click(cx, leak(format!("{}:close", card_key(&browser))));
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "sidebar-player").is_none());
+    assert_eq!(
+        call_presses(&browser),
+        vec![],
+        "closing neither leaves nor mutes the call"
+    );
+    assert_eq!(call_mute(&browser, &tab), CallMute::default());
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn a_focused_camera_button_that_goes_away_lets_the_call_card_collapse(cx: &mut TestAppContext) {
+    crate::sidebar::motion_clock::step_by_hand();
+    let browser = Browser::open(cx);
+    let tab = call_in_background(cx, &browser, capture(true, true), None);
+    let height = |cx: &mut TestAppContext| {
+        f32::from(
+            browser
+                .bounds(cx, "sidebar-player")
+                .expect("the card")
+                .size
+                .height,
+        )
+    };
+    let open = sidebar_player::ROW_HEIGHT + sidebar_player::CALL_GROWTH;
+    browser.update(cx, |view, window, cx| window.focus(&view.focus, cx));
+    cx.run_until_parked();
+    assert!(tab_to(&browser, cx, "sidebar-player-volume"));
+    wait_past_collapse(&browser, cx);
+    let camera = leak(format!("{}:call-camera", card_key(&browser)));
+    assert!(tab_to(&browser, cx, camera));
+    wait_past_collapse(&browser, cx);
+    assert!(
+        (height(cx) - open).abs() < 0.5,
+        "the focused camera button keeps the card open"
+    );
+
+    browser.host.set_media_access(&tab, capture(false, true));
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, camera).is_none());
+    wait_past_collapse(&browser, cx);
+    assert!(
+        (height(cx) - sidebar_player::ROW_HEIGHT).abs() < 0.5,
+        "nothing holds the card open once the camera button is gone: {}",
+        height(cx)
+    );
     crate::sidebar::motion_clock::run_freely();
 }
 
@@ -261,6 +336,7 @@ fn leave_call_centers_on_the_card_and_never_overlaps_its_neighbours_at_minimum_w
         "title": "Standup",
         "playbackState": "none",
         "actions": ["hangup"],
+        "canHangUp": true,
         "controllable": false,
     }));
     call_in_background(cx, &browser, capture(true, true), hang_up);
@@ -303,6 +379,7 @@ fn a_video_call_keeps_picture_in_picture_on_its_card(cx: &mut TestAppContext) {
         "duration": null,
         "hasVideo": true,
         "actions": ["hangup"],
+        "canHangUp": true,
         "controllable": true,
     }));
     let tab = call_in_background(cx, &browser, capture(true, true), video_call);
