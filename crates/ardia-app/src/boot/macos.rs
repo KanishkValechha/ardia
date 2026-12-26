@@ -16,6 +16,7 @@ use crate::menu_bridge::native;
 use crate::policy::reserved_chords;
 use crate::shell::{self, ShellMode};
 pub use crate::spawn::pty::enter_if_requested as enter_pty_if_requested;
+pub use crate::webkit::content_rules::enter_if_requested as enter_content_rules_if_requested;
 
 #[path = "../held_keys/macos.rs"]
 pub mod held_keys;
@@ -42,6 +43,7 @@ pub(crate) fn install_background_guard(config: &LaunchConfig) -> anyhow::Result<
 }
 
 pub(crate) fn launch(config: LaunchConfig, adopts: bool) -> anyhow::Result<i32> {
+    crate::platform::drag_sessions::end_each_drag_once();
     crate::telemetry_events::note_this_run(&config.data_dir);
     if config.engine == EngineChoice::Auto {
         match load() {

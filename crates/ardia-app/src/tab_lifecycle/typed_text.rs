@@ -10,12 +10,11 @@ const LONGER_THAN_ANY_TAB_IS_HIDDEN_SECONDS: f64 = 10.0 * 365.0 * 24.0 * 60.0 * 
 
 impl AppCoordinator {
     pub(crate) fn without_typed_text(&self, mut tabs: Vec<TabId>) -> Vec<TabId> {
-        let Some(engine) = self.engine().filter(|engine| {
-            engine.is_started() && engine.backend().sleep_answer_names_typed_text()
-        }) else {
+        let state = self.store().snapshot();
+        tabs.retain(|tab| self.webkit_page_holds(&live_page_of(&state, tab)).is_none());
+        let Some(engine) = self.engine().filter(|engine| engine.is_started()) else {
             return tabs;
         };
-        let state = self.store().snapshot();
         tabs.retain(|tab| {
             let page = live_page_of(&state, tab);
             let engine_tab = {
