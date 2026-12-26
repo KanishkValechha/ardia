@@ -1,7 +1,7 @@
 use anyhow::{Context as _, anyhow};
 use x11rb::connection::RequestConnection;
 
-use crate::linux::X11ClientStatePtr;
+use crate::linux::{X11ClientStatePtr, open_pickers::OpenPickers};
 use gpui::{
     AnyWindowHandle, Bounds, Decorations, DevicePixels, ForegroundExecutor, GpuSpecs, Modifiers,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
@@ -289,6 +289,7 @@ pub struct X11WindowState {
     pub(crate) fast_composition: crate::fast::composition::x11::Composition,
     pub(crate) fast_window_move: crate::fast::x11_window_move::WindowMove,
     pub(crate) fast_unfocused_open: Option<crate::fast::x11_unfocused_open::UnfocusedOpen>,
+    pub(crate) fast_opening_press: Option<crate::fast::x11_opening_press::OpeningPress>,
     display: Rc<dyn PlatformDisplay>,
     input_handler: Option<PlatformInputHandler>,
     appearance: WindowAppearance,
@@ -368,6 +369,7 @@ pub(crate) struct X11WindowStatePtr {
     pub(crate) native_views: Rc<super::X11NativeViews>,
     pub(crate) frame_demand: Rc<super::frame_timer::FrameDemand>,
     pub(crate) popup_keyboard: Option<Rc<crate::fast::x11_popup_keyboard::PopupKeyboard>>,
+    pub(crate) pickers: OpenPickers,
 }
 
 impl rwh::HasWindowHandle for RawWindow {
@@ -700,7 +702,7 @@ impl X11WindowState {
                 }
             }
 
-            let parent = match parent_window {
+            let parent = match parent_window.clone() {
                 Some(parent) if role.modal => {
                     parent.add_child(x_window);
                     Some(parent)
@@ -911,6 +913,7 @@ impl X11WindowState {
                 ),
                 fast_window_move: Default::default(),
                 fast_unfocused_open: None,
+                fast_opening_press: None,
                 atoms: *atoms,
                 input_handler: None,
                 active: false,
@@ -940,6 +943,9 @@ impl X11WindowState {
         });
 
         if setup_result.is_err() {
+            if let Some(parent) = &parent_window {
+                parent.remove_child(x_window);
+            }
             check_reply(
                 || "X11 DestroyWindow failed while cleaning it up after setup failure.",
                 xcb.destroy_window(x_window),
@@ -966,9 +972,7 @@ impl Drop for X11Window {
         let mut state = self.0.state.borrow_mut();
 
         if let Some(parent) = state.parent.as_ref() {
-            let mut parent_state = parent.state.borrow_mut();
-            parent_state.children.remove(&self.0.x_window);
-            parent_state.transients.remove(&self.0.x_window);
+            parent.remove_child(self.0.x_window);
         }
 
         for transient in std::mem::take(&mut state.transients) {
@@ -1100,9 +1104,25 @@ impl X11Window {
             ),
             frame_demand: Rc::default(),
             popup_keyboard,
+            pickers: OpenPickers::default(),
         };
 
-        ptr.read_wm_properties(&mut ptr.state.borrow_mut())?;
+        let read = ptr.read_wm_properties(&mut ptr.state.borrow_mut());
+        if let Err(error) = read {
+            let mut state = ptr.state.borrow_mut();
+            if let Some(parent) = &state.parent {
+                parent.remove_child(x_window);
+            }
+            crate::fast::composition::x11::Composition::destroy(&state.fast_composition);
+            state.renderer.take();
+            check_reply(
+                || "X11 DestroyWindow failed while cleaning it up after setup failure.",
+                xcb.destroy_window(x_window),
+            )
+            .log_err();
+            xcb_flush(xcb);
+            return Err(error);
+        }
 
         Ok(Self(ptr))
     }
@@ -1337,6 +1357,12 @@ impl X11WindowStatePtr {
     pub fn add_child(&self, child: xproto::Window) {
         let mut state = self.state.borrow_mut();
         state.children.insert(child);
+    }
+
+    fn remove_child(&self, child: xproto::Window) {
+        let mut state = self.state.borrow_mut();
+        state.children.remove(&child);
+        state.transients.remove(&child);
     }
 
     pub fn add_transient(&self, transient: xproto::Window) {
@@ -1722,6 +1748,10 @@ impl X11Window {
 }
 
 impl PlatformWindow for X11Window {
+    fn has_native_dialog(&self) -> bool {
+        self.0.pickers.any()
+    }
+
     fn bounds(&self) -> Bounds<Pixels> {
         self.0.state.borrow().bounds
     }
@@ -1987,7 +2017,7 @@ impl PlatformWindow for X11Window {
     }
 
     fn map_window(&mut self) -> anyhow::Result<()> {
-        let (kept_on_top, net_wm_state, above, unfocused_open, user_time) = {
+        let (kept_on_top, net_wm_state, above, unfocused_open, opening_press, user_time) = {
             let mut state = self.0.state.borrow_mut();
             state.mapped_by_client = true;
             (
@@ -1995,11 +2025,17 @@ impl PlatformWindow for X11Window {
                 state.atoms._NET_WM_STATE,
                 state.atoms._NET_WM_STATE_ABOVE,
                 state.fast_unfocused_open,
+                state.fast_opening_press,
                 state.atoms._NET_WM_USER_TIME,
             )
         };
         if let Some(open) = unfocused_open {
             open.before_map(&*self.0.xcb, self.0.x_window, user_time)
+                .log_err();
+        }
+        if let Some(press) = opening_press {
+            press
+                .before_map(&*self.0.xcb, self.0.x_window, user_time)
                 .log_err();
         }
         if kept_on_top {

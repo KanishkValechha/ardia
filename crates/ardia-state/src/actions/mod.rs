@@ -934,6 +934,8 @@ impl<'a> Tx<'a> {
                 since,
                 until,
             } => self.clear_download_addresses(&engine_profile, since, until),
+            Action::KeepDownloadAddresses(of, since) => self.keep_download_addresses(&of, since),
+            Action::SettleDownloadAddresses(ids) => self.settle_download_addresses(&ids),
             Action::RecordVisit {
                 profile,
                 url,
@@ -1082,7 +1084,7 @@ impl BrowserState {
         tx.window_restore = restore;
         tx.settle_pins(prev, moved);
         tx.pages_into_splits(prev);
-        tx.mirror_tabs(prev);
+        tx.settle_shared_tabs(prev);
         tx.unshare_tabs(prev);
         tx.pinned_tabs_leave_live(prev);
         tx.expand_pins_on_pin(prev);

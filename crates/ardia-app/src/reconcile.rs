@@ -578,6 +578,7 @@ impl AppCoordinator {
                     window,
                     ardia_platform::HostWindowHandle::from_ptr(native.as_ptr()),
                 );
+                self.sync_extension_windows_now();
                 self.hold_wanted_pages();
                 self.mark_dirty();
             }
@@ -711,8 +712,17 @@ impl AppCoordinator {
                     self.apply_stray_rewrite(stray, Some(&placeholder));
                 }
                 (Ok(Adoption::Adopted), None) => self.apply_stray_rewrite(stray, None),
-                _ => {
+                (_, placeholder) => {
                     self.forget_stray_rewrite(stray);
+                    if let Some(tab) = placeholder {
+                        self.dispatch_quietly(Action::UpdatePage {
+                            tab,
+                            update: PageUpdate {
+                                opened_by_page: Some(false),
+                                ..PageUpdate::default()
+                            },
+                        });
+                    }
                     log::info!(
                         "a private page couldn't move to its private window, so it reloads there"
                     );
@@ -784,25 +794,21 @@ impl AppCoordinator {
         self.note_shown_tab_closing(engine_tab);
         self.drop_tab_held_prompts(engine_tab);
         let capturing = (self.bridge.lock().tab_runtime.get(tab)).is_some_and(|r| r.capturing());
+        let view = self.held_page_view(engine_tab).map(|view| view.token());
         self.unbind_tab(tab);
-        let confirmed = {
+        let leave = {
             let mut bridge = self.bridge.lock();
             bridge.closing_tabs.insert(engine_tab);
             bridge.open_questions.remove(&engine_tab);
-            if bridge.leave_states.get(&engine_tab)
-                == Some(&crate::coordinator::LeaveState::Confirmed)
-            {
+            let leave = bridge.leave_states.get(&engine_tab).copied();
+            let leave = leave.filter(|state| state.may_close());
+            if leave.is_some() {
                 bridge.leave_states.remove(&engine_tab);
-                true
-            } else {
-                false
             }
+            leave
         };
-        if capturing {
-            self.close_left_page(tab, engine_tab, confirmed, engine);
-        } else {
-            self.leave_chromium_page(tab, engine_tab, confirmed, engine);
-        }
+        let view = view.filter(|_| !capturing);
+        self.leave_chromium_page(tab, view, engine_tab, leave, engine);
     }
 
     fn refresh_profile_bindings(&self, state: &BrowserState) {
@@ -1374,6 +1380,7 @@ impl AppCoordinator {
         for (tab, engine_tab) in &live {
             if !before.contains(tab) {
                 let _ = engine.note_shown(*engine_tab, true);
+                self.read_picture_theme_when_shown(tab);
                 let _ = engine.tab_command(*engine_tab, ardia_engine::TabCommand::NoteInShownSlot);
                 let _ = engine.tab_command(*engine_tab, ardia_engine::TabCommand::LoadIfNeeded);
             }
@@ -4964,7 +4971,7 @@ mod little_frame_tests {
             futures::task::LocalSpawnExt::spawn_local(&spawner, task).unwrap()
         });
         let mut answer = app.clear_browsing_data_for(home, request);
-        assert_eq!(closed(), 0, "the entries go when clearing starts");
+        assert_eq!(closed(), 1, "the entries stay until the engine cleared");
         assert_eq!(answer.try_recv(), Ok(None), "the engine is still clearing");
         app.store().edit(|state| {
             let mut next = state.clone();
@@ -4976,7 +4983,7 @@ mod little_frame_tests {
             Some((next, ()))
         });
         close(during);
-        assert_eq!(closed(), 1);
+        assert_eq!(closed(), 2);
         for _ in 0..12 {
             pool.run_until_stalled();
             pump_settled(&app);
@@ -5431,6 +5438,9 @@ mod tests {
                 "tab.op" if args["op"] == "nativeView" => json!({
                     "handle": (self.0.next_view.fetch_add(1, Ordering::Relaxed) + 4096).to_string()
                 }),
+                "host.info" if self.0.backend == EngineBackend::Linux => {
+                    json!({ "capabilities": ["ArdiaShell.extensionWindows"] })
+                }
                 _ => json!({ "ok": true }),
             };
             done(Ok(reply));
@@ -8227,6 +8237,41 @@ mod tests {
             .expect("a window")
     }
 
+    #[test]
+    fn a_new_linux_window_is_described_to_extensions_before_its_first_tab() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        h.transport.speaks_v2.store(true, Ordering::Relaxed);
+        h.pump_all();
+        let window = h
+            .app
+            .dispatch_action(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: Some("https://described-first.test/".into()),
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .expect("a second window");
+        attach_window(&h, &window, 0x80);
+        h.pump_all();
+        let calls = h.transport.calls.lock();
+        let windows = h.transport.call_windows.lock();
+        let first = |wanted: &dyn Fn(&str, &Value) -> bool| {
+            calls
+                .iter()
+                .zip(windows.iter())
+                .position(|((verb, args), window)| *window == 0x80 && wanted(verb, args))
+        };
+        let described = first(&|verb, args| verb == "window.op" && args["op"] == "extensionWindow");
+        let created = first(&|verb, _| verb == "tab.create");
+        assert!(
+            described.is_some() && created.is_some() && described < created,
+            "described {described:?}, first tab {created:?}: {calls:?} {windows:?}"
+        );
+    }
+
     fn attach_window(h: &SlotApp, window: &WindowId, handle: usize) -> EngineWindowId {
         h.app.attach_app_window(
             window,
@@ -8582,6 +8627,21 @@ mod tests {
         assert_eq!(shows[1]["width"], json!(700.0));
         h.slots(vec![menu]);
         assert_eq!(h.show_calls().len(), 2);
+        let closed = || h.app.page_holes_closed(&h.window);
+        assert!(closed(), "every hole the page has is wanted");
+        let page = || vec![(h.tab.clone(), h.frame)];
+        let calls_before = h.transport.calls.lock().len();
+        h.app.page_slots(h.window.clone(), page(), Vec::new());
+        assert!(!closed(), "the engine still has the closed menu's hole");
+        h.pump_all();
+        assert!(closed(), "the engine gave the page back its shape");
+        h.slots(vec![menu]);
+        h.fail_next_show("the page kept its hole");
+        h.slots(Vec::new());
+        assert!(!closed(), "a failed update leaves the hole open");
+        h.wait_until(|_| closed());
+        h.slots(vec![menu]);
+        h.transport.calls.lock().truncate(calls_before);
 
         h.fail_next_show("hole update failed");
         h.slots(vec![moved]);
@@ -9686,7 +9746,10 @@ mod tests {
                     None,
                 ))),
                 new_tab: true,
-                theme_stale: true,
+                theme: crate::page_theme::PageTheme {
+                    stale: true,
+                    ..Default::default()
+                },
                 home: crate::coordinator::TabHomeState {
                     pending_auto_home: true,
                     document: Some(crate::coordinator::HomeDocument {
@@ -9799,7 +9862,7 @@ mod tests {
                 },
             );
             let runtime = bridge.runtime_mut(tab);
-            runtime.engine.theme_stale = true;
+            runtime.engine.theme.stale = true;
             runtime.launch_card = true;
             runtime.closing = true;
             bridge.set_link_peek(tab, Instant::now());
@@ -9808,7 +9871,7 @@ mod tests {
         assert!(bridge.tab_icons.contains_key(&open_tab));
         assert!(!bridge.tab_icons.contains_key(&closed_tab));
         let kept = &bridge.tab_runtime[&open_tab];
-        assert!(kept.engine.theme_stale);
+        assert!(kept.engine.theme.stale);
         assert!(kept.launch_card);
         assert!(kept.has_link_peek());
         assert_eq!(bridge.link_peek_count, 1);

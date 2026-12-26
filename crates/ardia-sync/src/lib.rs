@@ -70,7 +70,7 @@ use ardia_state::sync_api::{
 };
 use ardia_state::sync_engine::Clock;
 use ardia_state::sync_engine::scope::{
-    ScopeOptions, ScopeState, SyncScopeArgs, TransportError, compact, sync_scope,
+    ScopeOptions, ScopeState, SyncScopeArgs, TransportError, compact, put_back, sync_scope,
     take_session_base_writes,
 };
 use ardia_state::{BrowserStore, ProfileId};
@@ -872,7 +872,7 @@ impl SyncEngine {
             writer.migrated();
         }
         let mut meta = (*head.doc).clone();
-        *scopes = (*head.scopes).clone();
+        put_back(scopes, (*head.scopes).clone());
         let device = meta.device_id.clone().unwrap_or_default();
         let mut known = Clock::new(&device, meta.clock.as_deref());
         if let Some(saved) = head.clock.as_deref() {
@@ -2558,7 +2558,7 @@ impl SyncEngine {
             let landed = matches!(committed, Ok(()) | Err(CommitError::Unsynced(_)));
             if !landed || (added.is_none() && !adds.is_empty()) {
                 merge_back(&mut doc.lock(), prior_doc);
-                *scopes = prior_scopes;
+                put_back(scopes, prior_scopes);
                 if committed == Err(CommitError::Stale) {
                     writer.take_broken();
                     drop(inner);

@@ -145,11 +145,6 @@ fn default_container_param(
     let Some(given) = p.get("defaultContainer") else {
         return Ok(None);
     };
-    if !ardia_ui::popovers::tab_menu_extras::TAB_CONTAINERS && !given.is_null() {
-        return Err(refused(
-            "Tab containers aren't available on this system yet.",
-        ));
-    }
     let listed = s
         .profiles
         .get(id)

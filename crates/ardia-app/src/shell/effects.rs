@@ -186,14 +186,17 @@ impl Shell {
                 }
             }
             ShellEffect::InstallMenu => self.menus.invalidate(),
-            ShellEffect::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            ShellEffect::Copy(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
             ShellEffect::CopyDiagnostics(text) => {
                 let graphics = crate::graphics_report::lines(cx);
                 cx.write_to_clipboard(ClipboardItem::new_string(format!("{text}\n{graphics}")));
             }
-            ShellEffect::CopyImage(png) => cx.write_to_clipboard(ClipboardItem::new_image(
-                &gpui::Image::from_bytes(gpui::ImageFormat::Png, png),
-            )),
+            ShellEffect::CopyImage(png) => {
+                let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, png);
+                cx.write_to_clipboard(ClipboardItem::new_image(&image));
+            }
             ShellEffect::SyntheticInput { window, steps } => {
                 let found = if window.as_str() == crate::synthetic_input::IMPORT_WINDOW {
                     cx.windows().into_iter().find(|handle| {
@@ -486,13 +489,13 @@ impl Shell {
                 named.is_some_and(|window| crate::host_window::is_visible(&coordinator, window))
             })
         } else {
-            named_handle.or_else(|| cx.active_window())
+            Self::window_to_ask(&coordinator, named, cx)
         };
         let prompt = shown.and_then(|handle| {
             handle
                 .update(cx, |_, window, cx| {
                     let open = window.active_prompt_id();
-                    if request.keeps_open_dialog && open.is_some() {
+                    if request.keeps_open_dialog && window.has_open_dialog() {
                         return None;
                     }
                     let answer = request.prompt().show(window, cx, &request.title);

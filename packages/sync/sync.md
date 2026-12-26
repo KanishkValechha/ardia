@@ -389,6 +389,13 @@ problem, such as a damaged state or a newer one of normal size, still pauses syn
   per 15-second cycle, to a few snapshots instead of one every 10 minutes (#1118; tested in
   `scope.test.ts`: 8 hours of steady edits write 5, not 48). With no snapshot yet, 40 logs are enough.
   Each snapshot goes to the folder once, under a new file name.
+- **Who.** Every computer sees the same files, so all of them become due at once. They take turns (`scope/turns.rs`):
+  the one that wrote the newest snapshot goes first, the next one by device id waits 2 minutes, the one after it 4, up
+  to 10. The wait belongs to the newest snapshot: when another one arrives, it starts over once a new one is due, so
+  usually only one is written. A computer that is off delays the others by its turn, never for good. The wait isn't
+  saved: it starts over when Ardia starts, but not when sync goes back to its saved state. Phones don't write
+  snapshots, but their ids take a turn. The TypeScript code doesn't take turns, since nothing in use writes snapshots
+  with it.
 - **What it leaves out.** Tombstones older than 45 days are dropped from the snapshot, and so are
   history records older than 90 days.
 - **What it removes.** Then it removes, once they're an hour old, the files the snapshot covers:

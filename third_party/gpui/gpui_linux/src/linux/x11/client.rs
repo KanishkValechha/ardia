@@ -220,6 +220,7 @@ pub struct X11ClientState {
     pub(crate) keyboard_focused_window: Option<xproto::Window>,
     last_active_window: Option<xproto::Window>,
     fast_front_window: crate::fast::x11_unfocused_open::FrontWindow,
+    fast_last_press: crate::fast::x11_opening_press::LastPress,
     floating_windows: HashSet<xproto::Window>,
     lifted_family: HashSet<xproto::Window>,
     family_windows: HashMap<xproto::Window, bool>,
@@ -630,6 +631,7 @@ impl X11Connection {
                 keyboard_focused_window: None,
                 last_active_window: None,
                 fast_front_window: Default::default(),
+                fast_last_press: Default::default(),
                 floating_windows: HashSet::default(),
                 lifted_family: HashSet::default(),
                 family_windows: HashMap::default(),
@@ -888,6 +890,7 @@ impl X11Client {
 
             for event in events.into_iter() {
                 let mut state = self.0.borrow_mut();
+                state.fast_last_press.heard(&event);
                 if !state.has_xim() {
                     drop(state);
                     self.handle_event(event);
@@ -1627,12 +1630,20 @@ impl X11Client {
                 let repeat = state.fast_key_repeats.repeat(&event);
                 let names = key_names(&state.xkb, event.detail);
                 drop(state);
-                gpui::dispatch_native_key(repeat, names, || {
-                    window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
-                        keystroke,
-                        is_held: false,
-                        prefer_character_input: false,
-                    }))
+                let key = gpui::NativeKey {
+                    code: event.detail.into(),
+                    modifiers,
+                    layout: ((u16::from(event.state) >> 13) & 3) as u8,
+                    repeat: repeat != gpui::NativeRepeat::No,
+                };
+                gpui::with_native_key(key, || {
+                    gpui::dispatch_native_key(repeat, names, || {
+                        window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
+                            keystroke,
+                            is_held: false,
+                            prefer_character_input: false,
+                        }))
+                    })
                 });
             }
             Event::KeyRelease(event) => {
@@ -2272,7 +2283,11 @@ impl X11Client {
             parent_window,
             supports_xinput_gestures,
             is_bgr,
-        )?;
+        );
+        if window.is_err() {
+            state.floating_windows.remove(&x_window);
+        }
+        let window = window?;
         check_reply(
             || "Failed to set XdndAware property",
             state.xcb_connection.change_property32(
@@ -2295,8 +2310,17 @@ impl X11Client {
         };
 
         let mut front = state.fast_front_window;
-        window.0.state.borrow_mut().fast_unfocused_open =
-            front.opening(x_window, opening, |window| state.is_shown(window));
+        let hears_every_press = state
+            .keyboard_focused_window
+            .and_then(|focused| state.windows.get(&focused))
+            .filter(|focused| !focused.window.native_views.has_views())
+            .map(|focused| focused.window.x_window);
+        {
+            let mut opened = window.0.state.borrow_mut();
+            opened.fast_unfocused_open =
+                front.opening(x_window, opening, |window| state.is_shown(window));
+            opened.fast_opening_press = state.fast_last_press.opening(opening, hears_every_press);
+        }
         state.fast_front_window = front;
         state.windows.insert(x_window, window_ref);
         Ok(Box::new(window))
@@ -2376,9 +2400,9 @@ impl X11Client {
             .log_with_level(log::Level::Debug);
     }
 
-    pub(crate) fn write_to_clipboard(&self, item: gpui::ClipboardItem) {
+    pub(crate) fn write_to_clipboard(&self, item: gpui::ClipboardItem) -> bool {
         let mut state = self.0.borrow_mut();
-        state
+        let written = state
             .clipboard
             .set(
                 &item,
@@ -2386,8 +2410,12 @@ impl X11Client {
                 clipboard::WaitConfig::None,
             )
             .context("X11: Failed to write to clipboard (clipboard)")
-            .log_with_level(log::Level::Debug);
-        state.clipboard_item.replace(item);
+            .log_with_level(log::Level::Debug)
+            .is_some();
+        if written {
+            state.clipboard_item.replace(item);
+        }
+        written
     }
 
     pub(crate) fn read_from_primary(&self) -> Option<gpui::ClipboardItem> {
@@ -2466,16 +2494,20 @@ impl X11Client {
         Some(handles)
     }
 
+    fn focused_window(&self) -> Option<X11WindowStatePtr> {
+        let focused = self.0.borrow().keyboard_focused_window?;
+        self.get_window(focused)
+    }
+
     pub(crate) fn window_identifier(
         &self,
     ) -> impl Future<Output = Option<WindowIdentifier>> + Send + 'static {
-        let state = self.0.borrow();
-        state
-            .keyboard_focused_window
-            .and_then(|focused_window| state.windows.get(&focused_window))
-            .map(|window| window.window.x_window as u64)
-            .map(|x_window| std::future::ready(Some(WindowIdentifier::from_xid(x_window))))
-            .unwrap_or(std::future::ready(None))
+        let owner = self.focused_window().map(|window| window.x_window as u64);
+        std::future::ready(owner.map(WindowIdentifier::from_xid))
+    }
+
+    pub(crate) fn picker_opened(&self) -> Option<crate::linux::open_pickers::OpenPicker> {
+        Some(self.focused_window()?.pickers.opened())
     }
 }
 

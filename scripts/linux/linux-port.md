@@ -521,7 +521,7 @@ for more than the kernel's default stays, and a setting that can't be read or wr
 
 | Variable | Effect |
 | --- | --- |
-| `ARDIA_BACKGROUND=1` | Becomes the background switch. Background instances never take focus, refuse print, save and DevTools and answer file choosers without a dialog. They never ask polkit. |
+| `ARDIA_BACKGROUND=1` | Becomes the background switch. Background instances never take focus, refuse print, save and DevTools and answer file choosers without a dialog. Text copies in their UI and pages share a private clipboard, and a page's selection stays private too; `true`, `yes` and `--background` hide the app and keep the clipboard private without becoming the background switch. They never ask polkit. |
 | `ARDIA_SWITCHES` | Feature switches. |
 | `ARDIA_INSTANCE` | Read for the downloads folder only. |
 | `HYPRLAND_INSTANCE_SIGNATURE`, `XDG_RUNTIME_DIR` | Become `--ardia-hyprland-instance` and `--ardia-hyprland-runtime-dir`, the only way the Hyprland socket reaches the PiP code. |
@@ -2182,12 +2182,21 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
   differently from Chrome's canonical form still matches. The fetch is the same as for built-in engines: no cookies, no
   redirects, the same reply checks and per-window slots.
 - **Keyboard shortcuts.**
+  - The app's host (`ac_linux_app_host.cc`) asks the app first (`preHandleKey`), then the shown page's extensions
+    (`ExtensionShortcutPressed`), and sends `extensionActionShortcut` for an extension's action. The rest of this list
+    also describes the web interface's host.
+  - A key with Ctrl or Alt that the app itself has no use for, for example while the address bar has the keyboard, goes
+    to the shown page's extensions through `window.op` `extensionShortcut`. The app sends the XKB key code, and
+    `ac_linux_pressed_key.cc` turns it into Chromium's key as for a key pressed in a page.
   - Each browser window keeps a `LinuxExtensionKeybindings` registry (`ac_linux_extension_keybindings.cc`), and
     `chromium-linux-extension-keybindings.patch` stops Chromium's own registry from registering accelerators.
   - Ardia's shortcut table is checked first. A key Ardia binds never reaches an extension, even in text fields.
   - `_execute_action` (and the MV2 aliases) sends `extensions.actionShortcut`, and the shared toolbar opens the popup
     or side panel. Named commands fire `chrome.commands.onCommand`, and global commands keep Chromium's listener.
   - In private windows only incognito-allowed extensions are registered.
+  - While a shortcut is being recorded on the shortcuts page, no extension runs. The registry asks Chromium's
+    `ExtensionCommandsGlobalRegistry`, which knows this also without a global shortcut listener (Wayland without the
+    portal).
   - Chromium 156 has no `_execute_side_panel`; it is an ordinary named command.
 - **Tabs and windows extensions open.** A tab Chrome inserts by itself (`chrome.tabs.create`, an action's
   `onClicked`, a URL handed to the running instance that the shell didn't take, see Links from other apps) has no
@@ -2220,6 +2229,9 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
     as request events. Each call answers once a snapshot lists its id in `done`, except `windows.remove`, which is
     never listed there and answers once its window leaves the registry. A request the app refuses fails with the
     app's `extensionRequestFailed` message; one that gets no answer fails after 3 s.
+  - A window's bounds match stock Chromium: its place on the screen and its size, in DIPs. The host asks the X server
+    on X11. Wayland tells no app where its window is, so there it is always at 0,0, and the size comes with the
+    app's snapshot, about 100 ms after a resize. `windows.onBoundsChanged` isn't sent.
   - Bounds requests are refused. `tabs.update({active: true})` doesn't yet switch the app's tab.
   - A host without the `ArdiaShell.extensionWindows` capability gets no new traffic. Protocol: `spec/engine/api.md`.
 - **Install prompts.** These are never auto-accepted. They show in the window of the tab that asked and end with that

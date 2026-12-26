@@ -21,8 +21,7 @@ pub(in crate::settings) fn picker(view: &SettingsWindowView, row: &'static Row) 
                 .map(|c| (c.id.to_string(), c.name.clone())),
         )
         .collect();
-    let off = !crate::popovers::tab_menu_extras::TAB_CONTAINERS;
-    raw_choice_popup(view, row, &current, options, 160., off, |value| {
+    raw_choice_popup(view, row, &current, options, 160., false, |value| {
         vec![Msg::Store(Action::SetDefaultContainer {
             profile: profile.clone(),
             container: Some(value)
