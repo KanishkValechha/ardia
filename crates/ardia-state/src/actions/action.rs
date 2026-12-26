@@ -28,6 +28,7 @@ pub struct NewTab {
     pub opens_split: bool,
     pub container: Option<Option<ContainerId>>,
     pub by_page: bool,
+    pub source: NewTabSource,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -565,12 +566,20 @@ pub enum Action {
     RemoveDownload {
         id: String,
     },
+    RemoveDownloads {
+        ids: Vec<crate::ids::DownloadId>,
+    },
     NoteEngineDownloadsListed(crate::downloads::EngineListing),
     ForgetEngineRemovals {
         ids: Vec<String>,
     },
     ClearDownloads {
         window: Option<WindowId>,
+    },
+    ClearDownloadAddresses {
+        engine_profile: String,
+        since: Option<Millis>,
+        until: Option<Millis>,
     },
     RecordVisit {
         profile: ProfileId,

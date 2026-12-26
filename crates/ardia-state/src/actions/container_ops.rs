@@ -265,13 +265,18 @@ impl Tx<'_> {
                 window
             }
         };
+        let opened = if url.is_none() {
+            NewTab::by_command()
+        } else {
+            NewTab::default()
+        };
         let tab = self.new_tab(
             &window,
             NewTab {
                 url,
                 profile: Some(profile.clone()),
                 container: Some(container),
-                ..NewTab::default()
+                ..opened
             },
         )?;
         if new_window {
