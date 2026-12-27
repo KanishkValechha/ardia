@@ -415,7 +415,7 @@
       "id": "page-script-message-count:crates/ardia-engine/src/page_script.js",
       "source": "page",
       "guard": "The script the Mac app injects. Every send or post call, including those with a kind computed at run time; each literal kind has its own row. The count changes when a send is added, so a new one gets reviewed",
-      "count": 41,
+      "count": 42,
       "checks": [
         "crates/ardia-engine/src/page_script.js"
       ]
