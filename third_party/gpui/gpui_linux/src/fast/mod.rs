@@ -17,6 +17,8 @@ pub(crate) mod popup_host;
 #[cfg(feature = "wayland")]
 pub(crate) mod wayland_connection;
 #[cfg(feature = "wayland")]
+pub(crate) mod wayland_resent_keys;
+#[cfg(feature = "wayland")]
 pub(crate) mod wayland_viewport;
 #[cfg(feature = "wayland")]
 pub(crate) mod wayland_wheel;
@@ -31,6 +33,8 @@ pub(crate) mod x11_focus;
 #[cfg(feature = "x11")]
 pub(crate) mod x11_key_repeats;
 pub(crate) mod x11_keyboard_loss;
+#[cfg(feature = "x11")]
+pub(crate) mod x11_opening_press;
 #[cfg(feature = "x11")]
 pub(crate) mod x11_pointer_exit;
 #[cfg(feature = "x11")]
