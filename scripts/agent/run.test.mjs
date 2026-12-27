@@ -42,6 +42,7 @@ chmodSync(join(repo, "scripts", "agent", "pick-host"), 0o755);
 mkdirSync(join(repo, "scripts", "lib"), { recursive: true });
 copyFileSync(join(here, "..", "lib", "current-copy.sh"), join(repo, "scripts", "lib", "current-copy.sh"));
 copyFileSync(join(here, "..", "lib", "runtime-shaders.sh"), join(repo, "scripts", "lib", "runtime-shaders.sh"));
+copyFileSync(join(here, "..", "lib", "rust-format.sh"), join(repo, "scripts", "lib", "rust-format.sh"));
 for (const name of ["warm-seed.sh", "worktree-deps.mjs", "worktree-push.mjs", "unique-blocks.py"]) copyFileSync(join(here, "..", "lib", name), join(repo, "scripts", "lib", name));
 writeFileSync(join(repo, "Cargo.toml"), "[workspace]\n");
 writeFileSync(join(repo, ".gitignore"), "/target\n");
@@ -59,6 +60,12 @@ writeFileSync(
   join(bin, "gh"),
   `#!/bin/bash
 echo "$*" >> "${ghLog}"
+if [ -n "$FAKE_GH_SPENT_UNTIL" ] && [ "$(date +%s)" -lt "$(cat "$FAKE_GH_SPENT_UNTIL")" ]; then
+  case "$*" in
+    "run view "* | "run download "*) echo "HTTP 403: API rate limit exceeded for user ID 1." >&2; exit 1 ;;
+    "api rate_limit "*) [ -n "$FAKE_GH_HIDES_RESET" ] || cat "$FAKE_GH_SPENT_UNTIL"; exit 0 ;;
+  esac
+fi
 case "$*" in
   "auth status") echo "API rate limit exceeded for user ID 1." >&2; exit 1 ;;
   "auth token") [ -n "$FAKE_GH_SIGNED_IN" ] ;;
@@ -77,7 +84,7 @@ case "$*" in
   *"actions/runs/5150 --jq"*) [ -z "$FAKE_GH_CACHE_BACK" ] || { : > "$FAKE_GH_CACHE_BACK"; echo "in_progress "; exit 0; }; echo "completed $FAKE_GH_CONCLUSION" ;;
   *"actions/runs/5150/jobs"*) ;;
   "run view 5150 --log") [ -f "$FAKE_GH_LOG" ] && cat "$FAKE_GH_LOG" ;;
-  "run download 5150 "*) [ -f "$FAKE_GH_ARTIFACT" ] && cp "$FAKE_GH_ARTIFACT" "\${!#}/artifact.tgz" ;;
+  "run download 5150 "*) [ -f "$FAKE_GH_ARTIFACT" ] || { echo "no valid artifacts found to download" >&2; exit 1; }; cp "$FAKE_GH_ARTIFACT" "\${!#}/artifact.tgz" ;;
   *) exit 1 ;;
 esac
 `,
@@ -326,6 +333,65 @@ test("a CI run sends its artifact back when it passes and when it fails, and a f
   const nothing = spawnSync(runScript, ["--ci", "--artifact", "sent", "--", "true"], { cwd: repo, env: env({ FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "failure" }), encoding: "utf8", timeout: 60_000 });
   assert.equal(nothing.status, 1, nothing.stderr);
   assert.match(nothing.stderr, /the failed run sent no artifact back/);
+});
+
+test("a spent rate limit delays a finished run's log and artifact, and a run without its artifact never passes", { skip: !canLock && "needs lockf or flock" }, () => {
+  const [made, packed, log, spent] = ["late-artifact", "late-artifact.tgz", "late-log", "gh-spent-until"].map((name) => join(scratch, name));
+  const { began, now, clockBin } = fakeClock();
+  mkdirSync(made);
+  writeFileSync(join(made, "report.txt"), "2 failed\n");
+  execFileSync("tar", ["-czf", packed, "-C", made, "."]);
+  writeFileSync(log, ['exec bash -c "$AGENT_COMMAND"', "##[endgroup]", "test the_only_one ... ok"].map((line) => `Command\tRun\t2026-12-25T01:02:03.4567890Z ${line}\n`).join(""));
+  const finish = (reset, options, extra = {}) => {
+    rmSync(join(repo, "late"), { recursive: true, force: true });
+    writeFileSync(spent, `${began + reset}\n`);
+    writeFileSync(now, `${began}\n`);
+    const result = spawnSync(runScript, ["--ci", ...options, "--", "true"], {
+      cwd: repo,
+      env: env({ PATH: `${clockBin}:${bin}:${process.env.PATH}`, FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", FAKE_GH_LOG: log, FAKE_GH_ARTIFACT: packed, FAKE_GH_SPENT_UNTIL: spent, ...extra }),
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    return { ...result, last: result.stderr.trimEnd().split("\n").at(-1), took: Number(readFileSync(now, "utf8")) - began, report: existsSync(join(repo, "late", "report.txt")) };
+  };
+  for (const [extra, took] of [[{}, 1201], [{ FAKE_GH_HIDES_RESET: "1" }, 1865]]) {
+    const waited = finish(1200, ["--artifact", "late"], extra);
+    assert.equal(waited.status, 0, waited.stderr);
+    assert.match(waited.stdout, /the_only_one \.\.\. ok/);
+    assert.match(waited.stderr, /GitHub's rate limit is used up until \d\d:\d\d; what the run made comes then/);
+    assert.match(waited.last, /CI run passed: \S+$/);
+    assert.deepEqual([waited.report, waited.took], [true, took]);
+  }
+  const soon = finish(20, ["--artifact", "late", "--timeout", "50"]);
+  assert.deepEqual([soon.status, soon.report, soon.took], [0, true, 21], `a reset inside --timeout is waited for, however soon it is: ${soon.stderr}`);
+  const outlasted = finish(7200, ["--artifact", "late", "--timeout", "60"]);
+  assert.equal(outlasted.status, 1, outlasted.stderr);
+  assert.match(outlasted.stderr, /get it later with: gh run download 5150 -n agent-check-\S+/);
+  assert.match(outlasted.last, /the CI run itself passed, but its artifact isn't in place: \S+$/);
+  assert.doesNotMatch(outlasted.stderr, /CI run passed/);
+  assert.deepEqual([outlasted.report, outlasted.took], [false, 0], "it never waits past --timeout");
+  const unseen = finish(7200, ["--timeout", "60"]);
+  assert.equal(unseen.status, 0, unseen.stderr);
+  assert.match(unseen.last, /CI run passed, but its output didn't come back: \S+$/);
+  const lost = finish(0, ["--artifact", "late"], { FAKE_GH_ARTIFACT: "" });
+  assert.equal(lost.status, 1, lost.stderr);
+  assert.match(lost.stderr, /GitHub has no artifact of this run/);
+  assert.match(lost.last, /the CI run itself passed, but its artifact isn't in place: \S+$/);
+});
+
+test("--host fails when what the command made can't be copied back", { skip: !canLock && "needs lockf or flock" }, () => {
+  const home = remoteMac("mini9");
+  const noCopy = join(scratch, "no-copy-bin");
+  mkdirSync(noCopy);
+  writeFileSync(join(noCopy, "rsync"), "#!/bin/sh\nexit 12\n");
+  chmodSync(join(noCopy, "rsync"), 0o755);
+  for (const [exit, status] of [[0, 1], [4, 4]]) {
+    const result = spawnSync(runScript, ["--host", "mini9", "--artifact", "made", "--", "bash", "-c", `mkdir -p made; echo built > made/out.txt; exit ${exit}`], { cwd: repo, env: env({ PATH: `${noCopy}:${bin}:${process.env.PATH}` }), encoding: "utf8", timeout: 60_000 });
+    assert.equal(result.status, status, result.stderr);
+    assert.match(result.stderr, /couldn't copy the artifact back; it is in mini9:\S+\/artifact\/made/);
+  }
+  rmSync(join(home, ".cache", "ardia-agent-run"), { recursive: true, force: true });
+  execFileSync("git", ["-C", join(home, "ardia"), "worktree", "prune"]);
 });
 
 test("when the shared CI status cache can't answer, the wait asks GitHub itself", { skip: !canLock && "needs lockf or flock" }, () => {
@@ -918,6 +984,35 @@ test("a push to CI gives up after 3 minutes without a network", { skip: !canLock
   assert.match(result.stderr, /after 10 tries; CI can't take it\. git said: .*Could not resolve host/);
 });
 
+const workflowCheck = " ! [remote rejected] abc -> agent-check/x (Unable to determine if workflow can be created or updated due to timeout; `workflows` scope may be required.)\nerror: failed to push some refs to 'https://github.com/a/b.git'";
+
+test("a push to CI waits for GitHub's check of the workflow files, longer than for the network", { skip: !canLock && "needs lockf or flock" }, () => {
+  const { result, pushedAt, dispatched } = runWithPushWrapper(3, workflowCheck);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(pushedAt, [0, 15, 45, 75]);
+  assert.equal(dispatched, true);
+  assert.match(result.stderr, /^run: GitHub ran out of time checking the push for workflow files; trying again in 15s$/m);
+  assert.doesNotMatch(result.stderr, /couldn't reach origin|gh auth refresh/);
+});
+
+test("a push that GitHub's check of the workflow files keeps refusing ends with the cause and the ways out in one line", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const advice = (when) => {
+    const { result, pushedAt, dispatched } = runWithPushWrapper(1000, workflowCheck);
+    assert.equal(result.status, 75, `${when}\n${result.stderr}`);
+    assert.deepEqual(pushedAt, [0, 15, 45, 75, 105, 135, 165], when);
+    assert.equal(dispatched, false, when);
+    assert.match(result.stderr, /after 7 tries; CI can't take it\. git said: .*Unable to determine/, when);
+    return result.stderr.trim().split("\n").at(-1);
+  };
+  const same = advice("the same workflow files as main");
+  assert.match(same, /^run: GitHub ran out of time .*git merge origin\/main, if main's workflow files are newer; .*gh auth refresh -s workflow; or push over SSH$/);
+  const workflows = join(repo, ".github", "workflows");
+  mkdirSync(workflows, { recursive: true });
+  t.after(() => rmSync(join(repo, ".github"), { recursive: true, force: true }));
+  writeFileSync(join(workflows, "a.yml"), "name: a\n");
+  assert.match(advice("other workflow files than main"), /git merge origin\/main, since \.github\/workflows here isn't the same as on origin\/main; /);
+});
+
 test("a push to CI that gets no answer is stopped and tried again", { skip: !canLock && "needs lockf or flock" }, async (t) => {
   const silent = createServer(() => {});
   t.after(() => silent.close());
@@ -1155,7 +1250,7 @@ function runnerPicker(t) {
   return (args, extra = {}) => {
     const before = logSize(ghLog);
     const result = spawnSync(join(checkout, "scripts", "agent", "run"), args, { cwd: checkout, env: env({ FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", ...extra }), encoding: "utf8", timeout: 60_000 });
-    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.status, args.includes("--artifact") ? 1 : 0, result.stderr);
     return { stderr: result.stderr, runner: logTail(ghLog, before).match(/inputs\[runner\]=(\S+)/)?.[1] };
   };
 }
@@ -1261,6 +1356,43 @@ test("a Rust or film command on a Mac without a Rust cache is sent with a warnin
   assert.match(pick(["--ci", "--runner", "macos-15", "--", "cargo", "test"]).stderr, warning);
   for (const command of [["swift", "test"], ["xcodebuild", "-version"], ["node", "--test", "scripts/ci/signing.test.mjs"], ["cat", "Cargo.toml"], ["node", "--test", "scripts/lib/cargo-path.test.mjs"], ["bash", "lab/ios.sh"], ["lab/reader"]]) {
     assert.doesNotMatch(pick(["--ci", "--runner", "macos-26", "--", ...command]).stderr, /warning/, command.join(" "));
+  }
+});
+
+test("testing gpui_windows without gpui_platform on Windows is sent with a warning that names the command to use", (t) => {
+  const pick = runnerPicker(t);
+  const warning = /run: warning: tests of gpui_windows alone end at once with STATUS_ENTRYPOINT_NOT_FOUND.*cargo test -p gpui_windows -p gpui_platform --features gpui_windows\/test-support --lib/;
+  const alone = [
+    ["windows", "cargo", "test", "-p", "gpui_windows", "-p", "ardia-ui", "--lib"],
+    ["windows-latest", "cargo", "+nightly", "test", "--package=gpui_windows"],
+    ["windows-arm", "cargo", "nextest", "run", "--lib", "-pgpui_windows"],
+    ["windows", "bash", "-c", "cargo test -p 'gpui_windows' --lib window_frame && cargo test -p ardia-app --lib"],
+    ["windows", "bash", "-c", "cargo test -p gpui_platform; cargo test --package gpui_windows"],
+    ["windows", "bash", "-c", "cargo test \\\n  -p gpui_windows --lib"],
+  ];
+  for (const [runner, ...command] of alone) assert.match(pick(["--ci", "--runner", runner, "--", ...command]).stderr, warning, command.join(" "));
+  const fine = [
+    ["cargo", "test", "-p", "gpui_windows", "-p", "gpui_platform", "--features", "gpui_windows/test-support", "--lib"],
+    ["cargo", "test", "-p", "gpui_windows", "-p", "ardia-app"],
+    ["bash", "-c", "cargo test -p gpui_windows \\\n  -p gpui_platform --lib"],
+    ["cargo", "test", "--no-run", "-p", "gpui_windows"],
+    ["cargo", "test", "-p", "ardia-ui", "gpui_windows"],
+    ["cargo", "clippy", "-p", "gpui_windows"],
+    ["scripts/gpui-checks.sh", "--crates", "gpui_windows", "test"],
+  ];
+  for (const command of fine) assert.doesNotMatch(pick(["--ci", "--runner", "windows", "--", ...command]).stderr, /warning/, command.join(" "));
+  assert.doesNotMatch(pick(["--ci", "--runner", "ubuntu", "--", ...alone[0].slice(1)]).stderr, /warning/);
+});
+
+test("the crates that keep the gpui_windows warning quiet all bring gpui_platform in, which turns the manifest on", () => {
+  const listed = readFileSync(join(here, "run"), "utf8").match(/brings_the_manifest="\$package_flag\(([a-z_|-]+)\)/)[1].split("|");
+  assert.ok(listed.includes("gpui_platform"));
+  const manifest = (crate) => [`crates/${crate}/Cargo.toml`, `third_party/gpui/${crate}/Cargo.toml`].map((path) => join(here, "../..", path)).find(existsSync);
+  assert.match(readFileSync(manifest("gpui_platform"), "utf8"), /^gpui = \{[^}]*"windows-manifest"/m);
+  for (const crate of listed.filter((name) => name !== "gpui_platform")) {
+    const sections = readFileSync(manifest(crate), "utf8").split(/^(?=\[)/m);
+    const always = sections.filter((section) => /^\[(dev-)?dependencies\]/.test(section)).join("");
+    assert.match(always, /^gpui_platform(\.workspace = true| = \{(?![^}]*optional = true))/m, crate);
   }
 });
 
@@ -1372,6 +1504,20 @@ test("on Windows the Agent check workflow uses the MSVC toolchain, lld-link, and
   assert.match(stepWith(/Add-MpPreference/), /if: runner\.os == 'Windows'/);
 });
 
+test("on windows-arm the Agent check workflow closes Windows' setup screen before the command, and only there", () => {
+  const step = stepWith(/clear-windows-desktop\.ps1/);
+  assert.match(step, /^        if: inputs\.runner == 'windows-arm'\n        continue-on-error: true\n        timeout-minutes: 2\n        shell: powershell$/m);
+  assert.equal(workflowSteps.indexOf(step) + 1, workflowSteps.findIndex((next) => /^      - name: Run\n/.test(next)), "it runs right before the command");
+  const script = readFileSync(join(here, "..", "ci", "clear-windows-desktop.ps1"), "utf8");
+  assert.match(script, /-Name DisablePrivacyExperience -Value 1/, "the screen doesn't come back");
+  assert.match(script, /for \(\$look = 0; \$look -lt 60 /, "it gives up in half a minute");
+  assert.match(script, /\n\$front = \(Get-FrontProcess\)\.ProcessName\nif \(\$quiet -ge \$quietLooks -and \$front -eq "explorer"\) \{\n/, "it looks once more before it says the desktop is clear");
+  assert.deepEqual(script.match(/Stop-Process[^\n]*/g), ["Stop-Process -Id $front.Id -Force -ErrorAction SilentlyContinue"], "it ends only the process that owns the window in front");
+  assert.doesNotMatch(script, /-Name \$|Get-Process -Name/, "it never picks a process by name");
+  const film = readFileSync(join(here, "..", "..", ".github", "workflows", "film-windows.yml"), "utf8");
+  assert.match(film, /^            \/scripts\/ci\/clear-windows-desktop\.ps1$/m, "the film workflow has the script, as the guide for Arm64 films needs");
+});
+
 test("windows and both pinned Ubuntus skip Blacksmith caches and agent-check never writes a cache or commits a sticky disk", () => {
   assert.doesNotMatch(workflowText, /id: windows-cache\b|gpui-windows-v4-rust-|gpui-linux-v3|gpui-ubuntu-2404-dev-packages/, "agent-check skips dead and cross-provider caches");
   assert.doesNotMatch(workflowText, /actions\/cache\/save@|rust-cache-save/, "the Agent check workflow never writes a cache");
@@ -1392,8 +1538,9 @@ test("the Agent check workflow sends the artifact of a failed command, but not o
   assert.match(stepWith(/^      - name: Run\n/), /^        id: command$/m);
   assert.match(stepWith(/^      - name: Pack the artifact\n/), /^        id: pack\n        if: \$\{\{ !cancelled\(\) && inputs\.artifact != '' && steps\.command\.outcome != 'skipped' \}\}$/m);
   assert.match(stepWith(/actions\/upload-artifact@[^]*name: agent-check-/), /if: \$\{\{ !cancelled\(\) && steps\.pack\.outcome == 'success' \}\}/);
-  assert.match(stepWith(/actions\/upload-artifact@[^]*name: \$\{\{ steps\.film\.outputs\.name \}\}/), /if: \$\{\{ !cancelled\(\) && steps\.film\.outputs\.name != '' \}\}/);
-  assert.equal(workflowSteps.filter((step) => /actions\/upload-artifact@/.test(step)).length, 2, "only the command's artifact and a film's before build are uploaded");
+  assert.match(stepWith(/actions\/upload-artifact@[^]*name: \$\{\{ steps\.film\.outputs\.before-name \}\}/), /if: \$\{\{ !cancelled\(\) && steps\.film\.outputs\.before-name != '' \}\}/);
+  assert.match(stepWith(/actions\/upload-artifact@[^]*name: \$\{\{ steps\.film\.outputs\.after-name \}\}/), /if: \$\{\{ !cancelled\(\) && steps\.film\.outputs\.after-name != '' \}\}/);
+  assert.equal(workflowSteps.filter((step) => /actions\/upload-artifact@/.test(step)).length, 3, "only the command's artifact and a film's two builds are uploaded");
   assert.match(workflowText, /^permissions:\n  contents: read\n\njobs:/m);
 });
 

@@ -5,17 +5,6 @@ use std::path::Path;
 use super::{RESERVED, os};
 use crate::fs_modes::{NO_FOLLOW, NO_WAIT, OpenFlags, mode_of, set_mode};
 
-pub(super) fn sorted_names(
-    entries: impl IntoIterator<Item = io::Result<DirEntry>>,
-) -> io::Result<Vec<String>> {
-    let mut names = entries
-        .into_iter()
-        .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
-        .collect::<io::Result<Vec<_>>>()?;
-    names.sort();
-    Ok(names)
-}
-
 pub(super) fn is_plain(folder: &Path, root: bool) -> bool {
     std::fs::read_dir(folder).is_ok_and(|entries| are_plain(entries, root))
 }

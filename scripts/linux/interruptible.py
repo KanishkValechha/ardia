@@ -33,9 +33,22 @@ def at_once(work, items, workers):
     return [future.result(timeout=0) for future in futures]
 
 
+def write(stream, text=""):
+    def work():
+        with contextlib.suppress(OSError, ValueError):
+            stream.write(text)
+            stream.flush()
+
+    if signal.getsignal(signal.SIGTERM) is not keep_stopping:
+        return work()
+    writer = threading.Thread(target=work, daemon=True)
+    writer.start()
+    writer.join(FLUSH_SECONDS)
+
+
 @functools.cache
 def warn(problem):
-    print(f"{problem}, so an interrupted build may leave processes running", file=sys.stderr, flush=True)
+    write(sys.stderr, f"{problem}, so an interrupted build may leave processes running\n")
 
 
 def processes():
@@ -79,11 +92,6 @@ def interrupted(number, frame):
     raise KeyboardInterrupt(number)
 
 
-def flush():
-    with contextlib.suppress(OSError):
-        sys.stdout.flush()
-
-
 def stop_all(jobs=False):
     hold_signals()
     known = set()
@@ -110,24 +118,32 @@ def stop_all(jobs=False):
         time.sleep(CHECK_SECONDS)
 
 
+def let_go():
+    for number in SIGNALS:
+        if signal.getsignal(number) is interrupted:
+            signal.signal(number, signal.SIG_DFL)
+
+
 def run(main):
     try:
         adopt_orphans()
         for number in SIGNALS:
             if signal.getsignal(number) != signal.SIG_IGN:
                 signal.signal(number, interrupted)
-        result = main()
-        for number in SIGNALS:
-            if signal.getsignal(number) is interrupted:
-                signal.signal(number, signal.SIG_DFL)
+        try:
+            result = main()
+        except KeyboardInterrupt:
+            raise
+        except BaseException:
+            let_go()
+            raise
+        let_go()
         return result
     except KeyboardInterrupt as stopped:
         number = stopped.args[0] if stopped.args else signal.SIGINT
         stop_all()
         try:
-            flusher = threading.Thread(target=flush, daemon=True)
-            flusher.start()
-            flusher.join(FLUSH_SECONDS)
+            write(sys.stdout)
         finally:
             signal.signal(number, signal.SIG_DFL)
             signal.raise_signal(number)

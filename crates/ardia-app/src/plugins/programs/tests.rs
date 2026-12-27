@@ -1478,8 +1478,6 @@ fn a_copy_whose_folder_cant_be_read_to_the_end_never_passes() {
     crate::fs_modes::set_mode(&program, 0o644).unwrap();
     let whole = || std::fs::read_dir(&copy).unwrap();
     let cut_short = || whole().chain([Err(std::io::Error::other("read failed"))]);
-    assert_eq!(tree::sorted_names(whole()).unwrap(), ["kit"]);
-    assert!(tree::sorted_names(cut_short()).is_err());
     assert!(tree::are_plain(whole(), true));
     assert!(!tree::are_plain(cut_short(), true));
     assert!(tree::seal_all(whole()));

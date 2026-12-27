@@ -9,7 +9,7 @@ use super::support::{
     send_settings_command as send, shown,
 };
 use crate::UiHost;
-use crate::mock::MockUiHost;
+use crate::mock::{HostCall, MockUiHost};
 use crate::msg::Msg;
 use crate::primitives::text_input::TextInput;
 use crate::settings::SettingsWindowView;
@@ -517,6 +517,51 @@ fn site_pages_set_permissions_and_clear_data(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_site_menu_offers_ask_only_where_the_engine_takes_it(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    let profile = profile(&host);
+    host.set_settings_value(
+        SettingsQuery::SiteOrigins(profile.clone()),
+        json!({"origins": ["https://maps.example"]}),
+    );
+    host.set_settings_value(
+        SettingsQuery::Site(profile, "https://maps.example".into()),
+        json!({
+            "popups": {"value": "block", "isDefault": true},
+            "camera": {"value": "ask", "isDefault": true},
+            "autoPictureInPicture": {"value": "ask", "isDefault": true},
+            "cookies": {"value": "allow", "isDefault": false},
+        }),
+    );
+    host.set_menu_pick(Some(None));
+    click(cx, handle.into(), "settings-pane:Profiles");
+    click(cx, handle.into(), "setting:profiles.siteSettings");
+    click(cx, handle.into(), "site:https://maps.example");
+    let with_ask = vec!["Default", "Allow", "Block", "Ask"];
+    let without = vec!["Default", "Allow", "Block"];
+    for (popup, offered) in [
+        ("popup:siteSetting:popups", &without),
+        ("popup:siteSetting:camera", &with_ask),
+        ("popup:siteSetting:autoPictureInPicture", &with_ask),
+        ("popup:siteSetting:cookies", &without),
+    ] {
+        host.take_calls();
+        click(cx, handle.into(), popup);
+        let menus: Vec<Vec<String>> = host
+            .take_calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                HostCall::ShowMenu(items) => {
+                    Some(items.iter().map(|item| item.title.to_string()).collect())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(menus, std::slice::from_ref(offered), "{popup}");
+    }
+}
+
+#[gpui::test]
 fn custom_search_engines_add_validate_and_delete(cx: &mut TestAppContext) {
     let (host, handle) = settings(cx);
     click(cx, handle.into(), "settings-open:search");
@@ -593,8 +638,16 @@ fn custom_site_searches_add_edit_delete_without_changing_default_engines(cx: &mu
         snap.settings.custom_site_searches[0].brand_color.as_deref(),
         Some("#6366F1")
     );
-    assert_eq!(snap.default_search_engine().id, "google");
-    assert!(!snap.search_engines().iter().any(|e| e.keyword == "prshv"));
+    assert_eq!(
+        snap.default_search_engine(&snap.last_active_profile()).id,
+        "google"
+    );
+    assert!(
+        !snap
+            .search_engines(&snap.last_active_profile())
+            .iter()
+            .any(|e| e.keyword == "prshv")
+    );
 
     let id = snap.settings.custom_site_searches[0].id.clone();
     send(cx, handle, &format!("settings:sub:siteSearch:edit:{id}"));
@@ -1473,8 +1526,46 @@ fn search_controls_target_the_profile_that_owns_the_extension(cx: &mut TestAppCo
     click(cx, handle.into(), "settings-pane:Profiles");
     handle.with_view(cx, |view, _, cx| view.reveal("profiles.searchEngine", cx));
     cx.run_until_parked();
+    let disabled = |host: &MockUiHost| {
+        host.settings_calls()
+            .iter()
+            .any(|call| matches!(call, SettingsCall::SetExtensionEnabled { .. }))
+    };
+    let select = |cx: &mut TestAppContext, profile: &ardia_state::ProfileId| {
+        handle.with_view(cx, |view, _, cx| {
+            view.profile = Some(profile.clone());
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+
+    let row_offered = |cx: &mut TestAppContext| {
+        handle.with_view(cx, |view, _, _| {
+            let offers = |rows: Vec<&crate::settings::rows::Row>| {
+                rows.iter().any(|row| row.id == "general.searchControlled")
+            };
+            let on_page = offers(crate::settings::panes::shown_rows(view, Pane::General));
+            view.query = "extension is controlling this setting".to_owned();
+            let found = offers(crate::settings::panes::result_rows(view));
+            view.query.clear();
+            (on_page, found)
+        })
+    };
+
+    select(cx, &profile(&host));
+    assert_ne!(shown_profile(cx, handle), Some(owner.clone()));
+    assert_eq!(row_offered(cx), (false, false));
+    assert!(!shown(
+        cx,
+        handle.into(),
+        "setting:general.searchControlled"
+    ));
+    send(cx, handle, "settings:sub:searchController:disable");
+    assert!(!disabled(&host));
+
+    select(cx, &owner);
+    assert_eq!(row_offered(cx), (true, true));
     assert!(shown(cx, handle.into(), "setting:general.searchControlled"));
-    assert_ne!(profile(&host), owner);
     send(cx, handle, "settings:sub:searchController:disable");
     let profile = owner;
     assert!(

@@ -743,7 +743,7 @@ fn copy_tree(
         relative
     };
     let names = std::fs::read_dir(source)
-        .and_then(tree::sorted_names)
+        .and_then(ardia_fs::listing::sorted_names)
         .map_err(|_| format!("{here} couldn't be read"))?;
     for name in names {
         let label = shown(&name);
@@ -1084,7 +1084,7 @@ pub fn install_adopting(
     }
     let base = version_folder_name(version, approved);
     let mut reusable = vec![base.clone()];
-    let stored = std::fs::read_dir(&plugin_store).and_then(tree::sorted_names);
+    let stored = std::fs::read_dir(&plugin_store).and_then(ardia_fs::listing::sorted_names);
     let rebuilt = format!("{base}-r");
     reusable.extend(
         stored
