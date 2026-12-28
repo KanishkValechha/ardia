@@ -9,6 +9,9 @@ pub use group_place::GroupPlace;
 mod page_update;
 pub use page_update::PageUpdate;
 
+mod profile_lane;
+pub use profile_lane::ProfileLane;
+
 mod profile_patch;
 pub use profile_patch::ProfilePatch;
 
@@ -29,13 +32,6 @@ pub struct NewTab {
     pub container: Option<Option<ContainerId>>,
     pub by_page: bool,
     pub source: NewTabSource,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ProfileLane {
-    List(Option<GroupId>),
-    Row,
-    Tile,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -75,6 +71,9 @@ pub enum Action {
     },
     ToggleSidebar {
         window: WindowId,
+    },
+    SetAutoHideTabs {
+        hides: bool,
     },
     SetSidebarPeeking {
         window: WindowId,

@@ -7,7 +7,7 @@ pub(super) use super::card_change::{shown_page_ids_in, shown_pages_unchanged};
 
 use crate::scale::px;
 use crate::sidebar::motion_clock;
-use crate::window::place_at::PlaceAt;
+use crate::window::{outside_drop::OutsideDrop as _, place_at::PlaceAt};
 use ardia_state::model::{EffectiveLayout, SidebarSide};
 use ardia_state::omnibox::url::resolve_input;
 use ardia_state::tabs::{FindState, Tab};
@@ -414,9 +414,9 @@ impl BrowserWindowView {
         let emit = Emit::new(cx.weak_entity(), Self::handle);
         let panel = CommandPanel::new(cx);
         let find_input =
-            cx.new(|cx| TextInput::new(crate::content::find_bar::FIND_PLACEHOLDER, cx));
+            cx.new(|cx| TextInput::exact(crate::content::find_bar::FIND_PLACEHOLDER, cx));
         let replace_input =
-            cx.new(|cx| TextInput::new(crate::content::find_bar::REPLACE_PLACEHOLDER, cx));
+            cx.new(|cx| TextInput::exact(crate::content::find_bar::REPLACE_PLACEHOLDER, cx));
         let rename_input = cx.new(|cx| TextInput::new("Name", cx));
         let people = cx.new(|_| {
             crate::profiles::layer::PeopleLayer::new(Arc::clone(&host), window_id.clone())
@@ -936,13 +936,13 @@ impl BrowserWindowView {
             return;
         }
         if !self.removed {
-            if topics.contains(HostTopics::PLUGINS)
-                && !self
-                    .look
-                    .is_current(&self.state, self.window_id.as_str(), window.appearance())
-            {
-                crate::scale::sync(&self.state, cx);
-                self.restyle(window, cx);
+            if topics.contains(HostTopics::PLUGINS) {
+                self.sync_split_placeholder(cx);
+                let id = self.window_id.as_str();
+                if !self.look.is_current(&self.state, id, window.appearance()) {
+                    crate::scale::sync(&self.state, cx);
+                    self.restyle(window, cx);
+                }
             }
             if topics.contains(HostTopics::SITE) {
                 self.selection_changed(cx);
@@ -1096,14 +1096,6 @@ impl BrowserWindowView {
             self.abandon_swipe(cx);
         }
         field_load::publish_active(self.gpui_window, &self.state, &self.window_id, cx);
-        if changed
-            && topics.intersects(
-                Topics::HISTORY | Topics::BOOKMARKS | Topics::TYPED_REDIRECTS | Topics::WINDOWS,
-            )
-        {
-            self.panel
-                .warm_active_index(&self.state, &self.window_id, cx);
-        }
         self.applied_revision = self.applied_revision.max(revision);
         self.forget_viewport_focus_if_active_changed();
         if changed {
@@ -1174,6 +1166,13 @@ impl BrowserWindowView {
         }
         let now = crate::sidebar::motion_clock::now();
         let switched = browser.profile_id != self.shown_profile;
+        if changed
+            && topics.intersects(
+                Topics::HISTORY | Topics::BOOKMARKS | Topics::TYPED_REDIRECTS | Topics::WINDOWS,
+            )
+        {
+            self.warm_active_index(switched, cx);
+        }
         if self
             .look
             .refresh(&self.state, self.window_id.as_str(), window.appearance())
@@ -3669,30 +3668,26 @@ impl BrowserWindowView {
     fn focus_committed_page(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_refocus_in_flight.push(tab.clone());
         let view = cx.weak_entity();
-        window.on_next_frame(move |window, _| {
-            window.on_next_frame(move |window, cx| {
-                let host = view
-                    .update(cx, |this, cx| {
-                        if !this.take_commit_refocus_in_flight(&tab) {
-                            None
-                        } else if this.page_keeps_keys_after_commit(&tab, window, cx) {
-                            Some(Arc::clone(&this.host))
-                        } else {
-                            this.defer_commit_refocus_or_leave_to_chrome(tab.clone(), cx);
-                            None
-                        }
-                    })
-                    .ok()
-                    .flatten();
-                if let Some(host) = host {
-                    ardia_telemetry::counts::count("page_focus_restored_after_commit");
-                    host.focus_page(tab);
-                    window.tell_window_manager_focus_moved();
-                }
-            });
-            window.request_redraw();
+        engine_page_focus::after_two_frames(window, move |window, cx| {
+            let host = view
+                .update(cx, |this, cx| {
+                    if !this.take_commit_refocus_in_flight(&tab) {
+                        None
+                    } else if this.page_keeps_keys_after_commit(&tab, window, cx) {
+                        Some(Arc::clone(&this.host))
+                    } else {
+                        this.defer_commit_refocus_or_leave_to_chrome(tab.clone(), cx);
+                        None
+                    }
+                })
+                .ok()
+                .flatten();
+            if let Some(host) = host {
+                ardia_telemetry::counts::count("page_focus_restored_after_commit");
+                host.focus_page(tab);
+                window.tell_window_manager_focus_moved();
+            }
         });
-        window.request_redraw();
     }
 
     fn page_keeps_keys_after_commit(&self, tab: &TabId, window: &Window, cx: &App) -> bool {
@@ -5350,6 +5345,9 @@ impl Render for BrowserWindowView {
         self.count_root_render();
         self.thumbnail_visible.set(false);
         crate::sidebar::drag::note_frame();
+        if !cx.has_active_drag() {
+            crate::sidebar::drag::outside_drag_ended(&self.window_id);
+        }
         let glows = crate::ntp::GlowPass::begin();
         let root = self.render_root(window, cx);
         self.follow_who_takes_keys(window, cx);
@@ -6379,7 +6377,7 @@ impl BrowserWindowView {
                 Self::close_prompt_takes_escape_first::<crate::primitives::text_input::Cancel>,
             ))
             .on_action(cx.listener(Self::on_dismiss))
-            .on_drop(crate::window::file_drop::root_drop(
+            .on_dropped_files(crate::window::file_drop::root_drop(
                 &self.window_id,
                 browser.profile_id.is_incognito(),
                 &self.emit,

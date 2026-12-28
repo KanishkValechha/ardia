@@ -57,6 +57,7 @@ UI update still happens.
   Turning control off closes every program's connection, so a client whose request was still running sees the stream
   end rather than a reply and has to treat the outcome as unknown. `tab.sleep` answers `outcomes` per tab: `asleep`,
   `asking` (its page asks before it unloads), `shown`, `already`, `refused` or `gone`; `tab.wake` answers `loading`, `already`, `failed` or `gone`.
+  A pinned copy whose page is awake in another window is `already`: the page stays where it is and isn't loaded again.
 - **A request lives only while its connection and consent do.** While a request runs, `answer_parsed` (`ipc_wire.rs`)
   looks every 100 ms whether its connection is still live and its peer still there (`peer_hung_up`), and abandons the
   request when either is gone (`usage_counts.cli_socket_left_while_served`, which also counts a subscriber found gone
@@ -135,6 +136,10 @@ UI update still happens.
   `incognito:Work`) resolves by name, while a real private profile ID stays `no_window`. When `profile` is omitted,
   `apply` uses the window's profile or the default profile, `tabs.list` does not filter by profile, and `workspace`
   includes every non-incognito space.
+- **The tab with the page.** A pinned tab open in several windows has one page; the other windows hold a copy of it.
+  Given a copy, `tabs.navigate`, `navigate`, `activate_tab`, `tabs.setPinnedUrl` and `tabs.returnToPinnedUrl` answer
+  with the tab that has the page, which can be another id than the one sent. `apply`'s `tab.activate` does too
+  (`spec/automation.md`).
 - **Errors** are a `ControlError` (`ipc.rs`): `bad_request` (params don't match the schema, or a value is wrong),
   `unknown_method`, `no_window` (no such window, tab, profile, group, split, bookmark or download the command may use),
   `refused` (Ardia won't do that, with the reason), `failed` (it tried and it didn't happen), `password_manager_plugin`
@@ -155,7 +160,7 @@ UI update still happens.
   (default 100, at most 1000) and `offset`, and answer `{ items, total, nextOffset }`; only the page is built. A page
   also stops once it reaches 512 KiB, with `nextOffset` where it stopped, and a string field over 32,768 characters is
   cut there and named in the row's `clipped` list, so any page fits on one line. A clipped value is never a key:
-  `history.search` rows carry an `id`: an opaque handle (20 random bytes from `/dev/urandom`) in a table kept for this
+  `history.search` rows carry an `id`: an opaque handle (20 random bytes from the system) in a table kept for this
   connection (`control_ops/history.rs`, at most 20,000 handles), mapping to the full URL and the profile and engine it was read from. The same page keeps its
   handle on that connection, cold or warm; the table goes when the connection closes or control goes off, and another
   connection's or an expired handle answers `bad_request` "unknown history id; search again". `history.remove`
@@ -621,7 +626,8 @@ if it didn't exist; a Peek, a tab outside a normal window or Little Ardia, and a
 the reason. When the engine can't copy the page's state (a tab whose page is unloaded, a WebKit page, or Windows until #6646
 wires `duplicateTab` in its host) the call is `refused` and leaves no tab behind; the first two are refused before any
 copy is made unless `preserveState` is false, which opens the same
-address fresh in a background tab and answers `preserved: false`.
+address fresh in a background tab and answers `preserved: false`. A tab still loading its first page has no state to
+copy yet, so its copy opens the same address too and answers `preserved: false`, whatever `preserveState` says.
 
 The copy belongs to the agent: to `session` (default `default`, the `tabs.hold` session form), or with
 `untilDisconnect: true` to that session on this connection, and it closes the moment that connection ends.

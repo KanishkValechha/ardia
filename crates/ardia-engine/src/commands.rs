@@ -36,6 +36,9 @@ pub enum TabCommand {
     Focus,
     Close,
     CloseNow,
+    EndSilentPage {
+        document: i32,
+    },
     Find {
         text: String,
         forward: bool,
@@ -148,6 +151,7 @@ impl TabCommand {
             Self::Focus => "focus",
             Self::Close => "close",
             Self::CloseNow => "closeNow",
+            Self::EndSilentPage { .. } => "endSilentPage",
             Self::Find { .. } => "find",
             Self::StopFinding => "stopFinding",
             Self::SetMuted { .. } => "setMuted",
@@ -262,6 +266,12 @@ pub enum ExtensionWindowState {
     Fullscreen,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowPlace {
+    pub bounds: Rect,
+    pub display: Option<u64>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExtensionWindowRequest {
     MoveTabs {
@@ -277,6 +287,7 @@ pub enum ExtensionWindowRequest {
         focused: bool,
         state: ExtensionWindowState,
         popup: bool,
+        place: Option<WindowPlace>,
         profile: Option<EngineProfileId>,
         incognito: bool,
     },
