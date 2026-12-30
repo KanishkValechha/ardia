@@ -69,6 +69,7 @@ fn after_dispatch(window_state: &Rc<Mutex<MacWindowState>>, phase: GesturePhase)
             || lock.keeps_drawables_parked()
         {
             metal_frames.abandon_gesture_mode();
+            lock.finish_traffic_light_fade();
             return;
         }
         lock.stop_display_link();
@@ -200,18 +201,15 @@ pub(super) fn schedule_immediate(
     window_state: &Rc<Mutex<MacWindowState>>,
     metal_frames: &Rc<MetalFrames>,
 ) {
-    let lock = window_state.lock();
-    let foreground_executor = lock.foreground_executor.clone();
-    drop(lock);
-    let window_state = Rc::downgrade(window_state);
-    let metal_frames = Rc::clone(metal_frames);
-    foreground_executor
-        .spawn(async move {
-            if let Some(window_state) = window_state.upgrade() {
+    let window = Rc::downgrade(window_state);
+    metal_frames.schedule_immediate(
+        || window_state.lock().foreground_executor.clone(),
+        move |metal_frames| {
+            if let Some(window_state) = window.upgrade() {
                 present_for(&window_state, &metal_frames, Asker::Motion);
             }
-        })
-        .detach();
+        },
+    );
 }
 
 pub(super) fn refresh_interval(state: &MacWindowState) -> f64 {
@@ -232,7 +230,9 @@ fn draw(window_state: &Rc<Mutex<MacWindowState>>, metal_frames: &MetalFrames) {
         lock.exit_gesture_mode();
         return;
     }
-    if !lock.can_draw_acquired(&drawable) {
+    if let frame_drawable::FrameTarget::Drawable(acquired) = &drawable
+        && !lock.can_draw_acquired(acquired)
+    {
         return;
     }
     let Some(mut callback) = lock.request_frame_callback.take() else {
@@ -248,7 +248,7 @@ fn draw(window_state: &Rc<Mutex<MacWindowState>>, metal_frames: &MetalFrames) {
     lock.in_frame_callback = true;
     lock.last_present_deferred = false;
     lock.renderer.set_display_link_attached(true);
-    lock.renderer.set_frame_drawable(Some(drawable));
+    lock.renderer.set_frame_target(Some(drawable));
     drop(lock);
     callback(RequestFrameOptions {
         signal_at,
@@ -267,7 +267,7 @@ fn draw(window_state: &Rc<Mutex<MacWindowState>>, metal_frames: &MetalFrames) {
     let used_drawable = if metal_frames.is_attached() {
         true
     } else {
-        let unused = lock.renderer.set_frame_drawable(None);
+        let unused = lock.renderer.set_frame_target(None);
         lock.renderer.set_display_link_attached(false);
         !discarded && unused.is_none()
     };
@@ -341,6 +341,7 @@ fn tick(window_state: &Rc<Mutex<MacWindowState>>) {
     if metal_frames.gesture_tick() == GestureTransition::Exit {
         let mut lock = window_state.lock();
         metal_frames.exit_gesture_mode(&mut lock.renderer);
+        lock.finish_traffic_light_fade();
         let has_work = lock.frame_demand.pending()
             || lock.commit_request.is_pending()
             || lock.commit_request.requested()
