@@ -57,9 +57,6 @@ x11rb::atom_manager! {
         STRING,
         TEXT_PLAIN_UTF8: b"text/plain;charset=utf-8",
         TEXT_PLAIN: b"text/plain",
-        XDND_DATA,
-        XDND_LINK,
-        XDND_TEXT,
         WM_PROTOCOLS,
         WM_DELETE_WINDOW,
         WM_CHANGE_STATE,
@@ -2614,7 +2611,7 @@ impl PlatformWindow for X11Window {
     fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
         let mut state = self.0.state.borrow_mut();
         if let Some(adapter) = state.accesskit_adapter.as_mut() {
-            adapter.update_if_active(|| tree_update);
+            adapter.update_if_active(|| crate::fast::a11y::for_at_spi(tree_update));
         }
     }
 
@@ -2655,7 +2652,7 @@ struct TrivialActivationHandler {
 
 impl accesskit::ActivationHandler for TrivialActivationHandler {
     fn request_initial_tree(&mut self) -> Option<accesskit::TreeUpdate> {
-        (self.callback)()
+        (self.callback)().map(crate::fast::a11y::for_at_spi)
     }
 }
 
