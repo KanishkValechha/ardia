@@ -5,6 +5,8 @@ mod desktop_font;
 mod dispatcher;
 mod display_connection;
 #[cfg(any(feature = "wayland", feature = "x11"))]
+mod external_drop;
+#[cfg(any(feature = "wayland", feature = "x11"))]
 mod font_index;
 mod headless;
 mod host_loop;
@@ -40,7 +42,7 @@ pub(crate) use text_system::*;
 #[cfg(feature = "wayland")]
 pub(crate) use wayland::*;
 #[cfg(feature = "wayland")]
-pub use wayland::{WaylandShellSurfaces, wayland_shell_surfaces};
+pub use wayland::{WaylandShellSurfaces, wayland_pointer_target, wayland_shell_surfaces};
 #[cfg(feature = "x11")]
 pub(crate) use x11::*;
 
